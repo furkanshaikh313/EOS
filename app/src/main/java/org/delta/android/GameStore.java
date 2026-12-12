@@ -1,0 +1,385 @@
+package org.delta.android;
+
+import android.annotation.SuppressLint;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
+import android.database.sqlite.SQLiteOpenHelper;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+import android.util.AtomicFile;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+final class GameStore extends SQLiteOpenHelper {
+    static final long MAX_ROM = 512L * 1024 * 1024;
+    static final int MAX_STATE = 128 * 1024 * 1024;
+    // Reserved save-state slots. Other slots belong to the user.
+    static final String AUTO = "auto", AUTO_OLD = "auto2", UNDO = "undo", BACKUP = "backup-";
+    private static final int MAX_ARCHIVE_ENTRIES = 512;
+    private static final long MAX_ARCHIVE_BYTES = 1024L * 1024 * 1024;
+    private static final OutputStream DISCARD = new OutputStream() {
+        @Override public void write(int ignored) {}
+        @Override public void write(byte[] bytes, int offset, int length) {}
+    };
+    @SuppressLint("StaticFieldLeak") // The singleton is constructed with the application context.
+    private static GameStore instance;
+
+    static synchronized GameStore get(Context context) {
+        if (instance == null) instance = new GameStore(context.getApplicationContext());
+        return instance;
+    }
+
+    record Game(String id, String title, Console console, String extension, String cover, long played) {}
+    record Cheat(String name, String code) {}
+
+    private final Context context;
+
+    private GameStore(Context context) {
+        super(context, "delta-library.db", null, 1);
+        this.context = context;
+    }
+
+    @Override public void onCreate(SQLiteDatabase database) {
+        database.execSQL("CREATE TABLE games (id TEXT PRIMARY KEY, title TEXT NOT NULL, " +
+                "console TEXT NOT NULL, extension TEXT NOT NULL, cover TEXT, played INTEGER NOT NULL DEFAULT 0)");
+    }
+
+    @Override public void onUpgrade(SQLiteDatabase database, int oldVersion, int newVersion) {
+        throw new IllegalStateException("Missing Delta library migration");
+    }
+
+    List<Game> games() {
+        ArrayList<Game> result = new ArrayList<>();
+        try (Cursor cursor = getReadableDatabase().query("games", null, null, null,
+                null, null, "played DESC, title COLLATE NOCASE")) {
+            while (cursor.moveToNext()) result.add(readGame(cursor));
+        }
+        return result;
+    }
+
+    Game find(String id) {
+        if (id == null || !id.matches("[0-9a-f]{40}")) return null;
+        try (Cursor cursor = getReadableDatabase().query("games", null, "id = ?", new String[]{id},
+                null, null, null)) {
+            return cursor.moveToFirst() ? readGame(cursor) : null;
+        }
+    }
+
+    private static Game readGame(Cursor cursor) {
+        return new Game(cursor.getString(cursor.getColumnIndexOrThrow("id")),
+                cursor.getString(cursor.getColumnIndexOrThrow("title")),
+                Console.valueOf(cursor.getString(cursor.getColumnIndexOrThrow("console"))),
+                cursor.getString(cursor.getColumnIndexOrThrow("extension")),
+                cursor.getString(cursor.getColumnIndexOrThrow("cover")),
+                cursor.getLong(cursor.getColumnIndexOrThrow("played")));
+    }
+
+    private File directory(String name) {
+        File dir = new File(context.getFilesDir(), name);
+        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+            throw new IllegalStateException("Could not create " + name);
+        }
+        return dir;
+    }
+
+    File rom(Game game) { return new File(directory("roms"), game.id() + "." + game.extension()); }
+    File systemDirectory() { return directory("system"); }
+    File saveDirectory(Game game) { return directory("saves/" + game.id()); }
+    File battery(Game game) { return new File(saveDirectory(game), "battery.sav"); }
+    File state(Game game, String slot) { return new File(saveDirectory(game), game.console().core + "-" + slot + ".state"); }
+    File thumbnail(Game game, String slot) { return new File(saveDirectory(game), game.console().core + "-" + slot + ".png"); }
+
+    /** Slots that hold a state for this game's core, newest first. */
+    List<String> slots(Game game) {
+        String prefix = game.console().core + "-", suffix = ".state";
+        List<String> result = new ArrayList<>();
+        String[] names = saveDirectory(game).list();
+        if (names == null) return result;
+        for (String name : names) {
+            if (name.startsWith(prefix) && name.endsWith(suffix)) {
+                result.add(name.substring(prefix.length(), name.length() - suffix.length()));
+            }
+        }
+        java.util.Map<String, Long> saved = new java.util.HashMap<>();
+        for (String slot : result) saved.put(slot, state(game, slot).lastModified());
+        result.sort((a, b) -> Long.compare(saved.get(b), saved.get(a)));
+        return result;
+    }
+
+    void copyState(Game game, String from, String to) throws IOException {
+        Files.copy(state(game, from).toPath(), state(game, to).toPath(),
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+        File picture = thumbnail(game, from);
+        if (picture.isFile()) {
+            Files.copy(picture.toPath(), thumbnail(game, to).toPath(), StandardCopyOption.REPLACE_EXISTING);
+        } else Files.deleteIfExists(thumbnail(game, to).toPath());
+    }
+
+    boolean deleteState(Game game, String slot) {
+        File state = state(game, slot);
+        new AtomicFile(state).delete();
+        File picture = thumbnail(game, slot);
+        if (!picture.delete() && picture.exists()) Logs.w("Could not remove thumbnail");
+        return !state.exists();
+    }
+
+    File cover(Game game) { return new File(directory("covers"), game.id() + ".custom"); }
+
+    void markPlayed(Game game) {
+        ContentValues values = new ContentValues();
+        values.put("played", System.currentTimeMillis());
+        getWritableDatabase().update("games", values, "id = ?", new String[]{game.id()});
+    }
+
+    void rename(Game game, String title) {
+        ContentValues values = new ContentValues();
+        values.put("title", title);
+        getWritableDatabase().update("games", values, "id = ?", new String[]{game.id()});
+    }
+
+    void remove(Game game) {
+        getWritableDatabase().delete("games", "id = ?", new String[]{game.id()});
+        if (!rom(game).delete() && rom(game).exists()) Logs.w("Could not remove ROM " + game.id());
+    }
+
+    record ImportResult(int added, int duplicates, List<String> errors) {}
+
+    synchronized ImportResult importDocuments(List<Uri> uris) {
+        List<String> errors = new ArrayList<>();
+        int[] counts = new int[2];
+        for (Uri uri : uris) {
+            String name = displayName(uri);
+            try (InputStream source = open(uri)) {
+                if ("zip".equals(Console.extension(name))) {
+                    importArchive(source, counts, errors);
+                } else {
+                    counts[importRom(source, name, MAX_ROM) ? 0 : 1]++;
+                }
+            } catch (IOException | RuntimeException error) {
+                errors.add(name + " — " + error.getMessage());
+            }
+        }
+        return new ImportResult(counts[0], counts[1], errors);
+    }
+
+    private void importArchive(InputStream source, int[] counts, List<String> errors) throws IOException {
+        try (ZipInputStream zip = new ZipInputStream(source)) {
+            long remaining = MAX_ARCHIVE_BYTES;
+            int entries = 0, supported = 0;
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (++entries > MAX_ARCHIVE_ENTRIES) throw new IOException("Archive has too many entries");
+                String path = entry.getName().replace('\\', '/');
+                String name = path.substring(path.lastIndexOf('/') + 1);
+                LimitedInput entryInput = new LimitedInput(zip, Math.min(MAX_ROM, remaining));
+                if (!entry.isDirectory() && !path.startsWith("__MACOSX/") && !name.startsWith(".")
+                        && Console.forFile(name) != null) {
+                    supported++;
+                    try {
+                        counts[importRom(entryInput, name, MAX_ROM) ? 0 : 1]++;
+                    } catch (IOException | RuntimeException error) {
+                        if (entryInput.exceeded) throw error;
+                        errors.add(name + " — " + error.getMessage());
+                    }
+                }
+                // Bound decompression of ignored members too. ZipInputStream.closeEntry drains them.
+                transfer(entryInput, DISCARD, MAX_ROM);
+                remaining -= entryInput.count;
+                zip.closeEntry();
+            }
+            if (supported == 0) throw new IOException("No supported games in the ZIP");
+        }
+    }
+
+    private static final class LimitedInput extends InputStream {
+        private final InputStream input;
+        private final long limit;
+        long count;
+        boolean exceeded;
+
+        LimitedInput(InputStream input, long limit) {
+            this.input = input;
+            this.limit = limit;
+        }
+
+        @Override public int read() throws IOException {
+            byte[] one = new byte[1];
+            return read(one, 0, 1) < 0 ? -1 : one[0] & 255;
+        }
+
+        @Override public int read(byte[] bytes, int offset, int length) throws IOException {
+            if (length == 0) return 0;
+            int read = input.read(bytes, offset, (int) Math.min(length, limit - count + 1));
+            if (read > 0) count += read;
+            if (count > limit) {
+                exceeded = true;
+                throw new IOException("Archive exceeds the import size limit");
+            }
+            return read;
+        }
+    }
+
+    private boolean importRom(InputStream source, String name, long limit) throws IOException {
+        Console console = Console.forFile(name);
+        if (console == null) throw new IOException("Unsupported game format");
+        File temporary = File.createTempFile("rom-", ".part", directory("roms"));
+        try {
+            MessageDigest sha1;
+            try {
+                sha1 = MessageDigest.getInstance("SHA-1");
+            } catch (NoSuchAlgorithmException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+            try (DigestOutputStream out = new DigestOutputStream(new FileOutputStream(temporary), sha1)) {
+                if (transfer(source, out, limit) == 0) throw new IOException("Empty game file");
+            }
+            StringBuilder identifier = new StringBuilder(40);
+            for (byte value : sha1.digest()) identifier.append(String.format(Locale.ROOT, "%02x", value & 255));
+            String id = identifier.toString();
+            Game existing = find(id);
+            if (existing != null) {
+                if (!rom(existing).isFile()) Files.move(temporary.toPath(), rom(existing).toPath(), StandardCopyOption.REPLACE_EXISTING);
+                return false;
+            }
+            String title = name.substring(0, name.lastIndexOf('.')).trim();
+            String artwork = null;
+            String[] metadata = metadata(id);
+            if (metadata != null) {
+                if (metadata[0] != null && !metadata[0].trim().isEmpty()) title = metadata[0];
+                artwork = metadata[1];
+            }
+            Game game = new Game(id, title.isEmpty() ? name : title, console, Console.extension(name), artwork, 0);
+            File destination = rom(game);
+            Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            try {
+                ContentValues values = new ContentValues();
+                values.put("id", game.id());
+                values.put("title", game.title());
+                values.put("console", game.console().name());
+                values.put("extension", game.extension());
+                values.put("cover", game.cover());
+                getWritableDatabase().insertOrThrow("games", null, values);
+            } catch (RuntimeException error) {
+                Files.deleteIfExists(destination.toPath());
+                throw error;
+            }
+            return true;
+        } finally {
+            Files.deleteIfExists(temporary.toPath());
+        }
+    }
+
+    private String[] metadata(String id) {
+        try {
+            try (SQLiteDatabase database = openMetadata(false);
+                 Cursor cursor = database.rawQuery("SELECT r.releaseTitleName, r.releaseCoverFront " +
+                         "FROM ROMs g JOIN RELEASES r ON g.romID = r.romID " +
+                         "WHERE g.romHashSHA1 = ? ORDER BY r.releaseID LIMIT 1",
+                         new String[]{id.toUpperCase(Locale.ROOT)})) {
+                return cursor.moveToFirst() ? new String[]{cursor.getString(0), cursor.getString(1)} : null;
+            }
+        } catch (IOException | SQLiteException error) {
+            Logs.w("Game metadata unavailable", error);
+            return null;
+        }
+    }
+
+    List<Cheat> cheats(Game game) throws IOException {
+        int romId;
+        try (SQLiteDatabase metadata = openMetadata(false);
+             Cursor rows = metadata.rawQuery("SELECT romID FROM ROMs WHERE romHashSHA1 = ? LIMIT 1",
+                     new String[]{game.id().toUpperCase(Locale.ROOT)})) {
+            if (!rows.moveToFirst()) return new ArrayList<>();
+            romId = rows.getInt(0);
+        }
+        List<Cheat> result = new ArrayList<>();
+        try (SQLiteDatabase cheats = openMetadata(true);
+             Cursor rows = cheats.rawQuery("SELECT cheatName, cheatCode FROM CHEATS " +
+                     "WHERE romID = ? ORDER BY cheatName COLLATE NOCASE LIMIT 500", new String[]{Integer.toString(romId)})) {
+            while (rows.moveToNext()) result.add(new Cheat(rows.getString(0), rows.getString(1)));
+        }
+        return result;
+    }
+
+    private synchronized SQLiteDatabase openMetadata(boolean cheats) throws IOException {
+        String name = cheats ? "cheatbase-v1.sqlite" : "openvgdb-v3.sqlite";
+        File file = new File(directory("metadata"), name);
+        if (!file.isFile()) {
+            if (cheats) {
+                try (ZipInputStream zip = new ZipInputStream(context.getAssets().open("cheatbase.zip"))) {
+                    ZipEntry entry;
+                    while ((entry = zip.getNextEntry()) != null) {
+                        if ("cheatbase.sqlite".equals(entry.getName())) {
+                            writeAtomically(file, zip, 64L * 1024 * 1024);
+                            break;
+                        }
+                    }
+                }
+            } else {
+                try (InputStream input = context.getAssets().open("openvgdb.sqlite")) {
+                    writeAtomically(file, input, 64L * 1024 * 1024);
+                }
+            }
+        }
+        return SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READONLY);
+    }
+
+    String displayName(Uri uri) {
+        try (Cursor cursor = context.getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME},
+                null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && cursor.getString(0) != null) return cursor.getString(0);
+        } catch (RuntimeException error) {
+            Logs.w("Document name unavailable", error);
+        }
+        String part = uri.getLastPathSegment();
+        return part == null ? "Document" : part;
+    }
+
+    InputStream open(Uri uri) throws IOException {
+        ContentResolver resolver = context.getContentResolver();
+        InputStream input = resolver.openInputStream(uri);
+        if (input == null) throw new IOException("Could not open document");
+        return input;
+    }
+
+    static long transfer(InputStream input, OutputStream output, long limit) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        long total = 0;
+        for (int read; (read = input.read(buffer)) != -1;) {
+            total += read;
+            if (total > limit) throw new IOException("File exceeds the allowed size");
+            output.write(buffer, 0, read);
+        }
+        return total;
+    }
+
+    static void writeAtomically(File target, InputStream input, long limit) throws IOException {
+        AtomicFile file = new AtomicFile(target);
+        FileOutputStream out = file.startWrite();
+        try {
+            if (transfer(input, out, limit) == 0) throw new IOException("File is empty");
+            file.finishWrite(out);
+        } catch (IOException | RuntimeException error) {
+            file.failWrite(out);
+            throw error;
+        }
+    }
+}

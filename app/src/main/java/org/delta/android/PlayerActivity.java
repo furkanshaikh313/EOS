@@ -1,0 +1,800 @@
+package org.delta.android;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
+import android.annotation.SuppressLint;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.hardware.input.InputManager;
+import android.os.Bundle;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Process;
+import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.window.OnBackInvokedDispatcher;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class PlayerActivity extends Activity implements EmulatorSession.Client, InputManager.InputDeviceListener,
+        SensorEventListener {
+    private static final int CREATE_SCREENSHOT = 10;
+    private static final float[] SPEEDS = {1.5f, 2, 3, 4, 8};
+    private static final int QUICK_SAVE = 16, QUICK_LOAD = 17, FAST_FORWARD = 18, PAUSE = 19;
+    private static final ExecutorService SKIN_LOADER = Executors.newSingleThreadExecutor();
+    private static final ExecutorService CHEAT_LOOKUP = Executors.newSingleThreadExecutor();
+    private static final int[] MAPPING_IDS = {PlayerView.UP, PlayerView.DOWN, PlayerView.LEFT, PlayerView.RIGHT,
+            PlayerView.A, PlayerView.B, PlayerView.X, PlayerView.Y, PlayerView.L, PlayerView.R,
+            PlayerView.L2, PlayerView.R2, PlayerView.START, PlayerView.SELECT, QUICK_SAVE, QUICK_LOAD, FAST_FORWARD, PAUSE};
+    private static final String[] MAPPING_NAMES = {"Up", "Down", "Left", "Right", "A", "B", "X", "Y",
+            "L", "R", "L2 / Z", "R2", "Start", "Select", "Quick save", "Quick load", "Fast forward", "Pause"};
+    private GameStore store;
+    private GameStore.Game game;
+    private PlayerView screen;
+    private TextView status;
+    private Button menu, tab, screens;
+    private EmulatorSession session;
+    private SharedPreferences controllerSettings, gameSettings, playback;
+    private CheatList cheats;
+    private SkinStore skins;
+    private float speed = 3;
+    private InputManager inputManager;
+    private SensorManager motionSensors;
+    private Dialog dialog;
+    private boolean ready, inMenu, fast, showControls = true, collapsed, tabAllowed;
+    private int physicalButtons, dpad, x, y, cx, cy;
+    private int gyro, tiltX, tiltY;
+    private int controllerId = -1, remapping = -1;
+    private int skinRequest;
+    private Bitmap pendingScreenshot;
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        store = GameStore.get(this);
+        game = store.find(getIntent().getStringExtra("game"));
+        if (game == null) {
+            finish();
+            return;
+        }
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
+        }
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
+        controllerSettings = getSharedPreferences("controller-mappings", MODE_PRIVATE);
+        gameSettings = getSharedPreferences("game-" + game.id(), MODE_PRIVATE);
+        Logs.i("Opening a " + game.console().label + " game");
+        cheats = new CheatList(gameSettings);
+        skins = new SkinStore(this, game.console());
+        playback = getSharedPreferences("playback", MODE_PRIVATE);
+        speed = playback.getFloat("speed-" + game.console().name(), 3);
+        inputManager = getSystemService(InputManager.class);
+        if (inputManager != null) inputManager.registerInputDeviceListener(this, null);
+        build();
+        hideBars(getResources().getConfiguration());
+        loadCollapsed(getResources().getConfiguration());
+        screen.opacity(playback.getFloat("skin-opacity", .6f));
+        loadSkin(getResources().getConfiguration());
+        try {
+            session = new EmulatorSession(this, store, game, this, getIntent().getBooleanExtra("mute", false),
+                    game.console() == Console.DS && getIntent().getBooleanExtra("mic", false),
+                    cheats.active(game.console()));
+            session.speed(speed);
+            session.start(true);
+        } catch (LinkageError unavailable) {
+            failure("The Android emulator bridge could not be loaded.");
+        }
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (session != null) {
+            startMotionSensors();
+            sendInput();
+            session.foreground(true);
+        }
+    }
+
+    @Override protected void onPause() {
+        if (motionSensors != null) motionSensors.unregisterListener(this);
+        gyro = tiltX = tiltY = 0;
+        if (session != null) {
+            clearInput();
+            session.foreground(false);
+        }
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        if (dialog != null) dialog.dismiss();
+        if (pendingScreenshot != null) pendingScreenshot.recycle();
+        if (session != null) session.close();
+        if (inputManager != null) inputManager.unregisterInputDeviceListener(this);
+        super.onDestroy();
+    }
+
+    @Override public void onConfigurationChanged(Configuration current) {
+        super.onConfigurationChanged(current);
+        clearInput();
+        hideBars(current);
+        loadCollapsed(current);
+        loadSkin(current);
+    }
+
+    /** Remembered separately for each console, upright and sideways. */
+    private String collapseKey(Configuration configuration) {
+        boolean wide = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        return "collapsed-" + game.console().name() + (wide ? "-sideways" : "-upright");
+    }
+
+    private void loadCollapsed(Configuration configuration) {
+        collapsed = playback.getBoolean(collapseKey(configuration), false);
+        applyCollapsed();
+    }
+
+    private void applyScreens(boolean topOnly) {
+        screen.topOnly(topOnly);
+        screens.setText(topOnly ? "2 screens" : "1 screen");
+        screens.setContentDescription(topOnly ? "Show bottom screen" : "Hide bottom screen");
+    }
+
+    private void applyCollapsed() {
+        screen.collapsed(collapsed);
+        boolean wide = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        // \uFE0E asks for a plain arrow instead of an emoji.
+        tab.setText(wide ? collapsed ? "▶\uFE0E" : "◀\uFE0E" : collapsed ? "▲\uFE0E" : "▼\uFE0E");
+        tab.setContentDescription(collapsed ? "Show control panel" : "Hide control panel");
+    }
+
+    private void hideBars(Configuration configuration) {
+        if (Build.VERSION.SDK_INT < 30) return;
+        var bars = getWindow().getInsetsController();
+        if (bars == null) return;
+        int type = android.view.WindowInsets.Type.systemBars();
+        if (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            bars.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            bars.hide(type);
+        } else bars.show(type);
+    }
+
+    /** This game's own skin if it has one, otherwise the one chosen for its console. */
+    private String skinId() {
+        String own = gameSettings.getString("skin", null);
+        return skins.exists(own) ? own : skins.choice();
+    }
+
+    private void skinPicker() {
+        List<SkinStore.Option> options = skins.all();
+        String[] names = new String[options.size()];
+        int current = -1;
+        String active = skinId();
+        for (int i = 0; i < names.length; ++i) {
+            names[i] = options.get(i).name();
+            if (options.get(i).id().equals(active)) current = i;
+        }
+        show(new AlertDialog.Builder(this).setTitle("Controller skin")
+                .setOnCancelListener(d -> resumeGame()).setNegativeButton("Back", (d, w) -> showPauseItems())
+                .setNeutralButton("Opacity", (d, w) -> opacityPicker())
+                .setSingleChoiceItems(names, current, (d, which) -> {
+                    d.dismiss();
+                    skinScope(options.get(which));
+                }));
+    }
+
+    private void skinScope(SkinStore.Option option) {
+        String[] scopes = {"This game only", "All " + game.console().label + " games"};
+        show(new AlertDialog.Builder(this).setTitle("Use " + option.name() + " for")
+                .setOnCancelListener(d -> resumeGame()).setNegativeButton("Back", (d, w) -> skinPicker())
+                .setItems(scopes, (d, which) -> {
+                    if (which == 0) gameSettings.edit().putString("skin", option.id()).apply();
+                    else {
+                        try {
+                            skins.choose(option.id());
+                            gameSettings.edit().remove("skin").apply();
+                        } catch (IOException error) {
+                            message("Could not save this choice.");
+                        }
+                    }
+                    loadSkin(getResources().getConfiguration());
+                    resumeGame();
+                }));
+    }
+
+    private void opacityPicker() {
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(90);
+        float saved = playback.getFloat("skin-opacity", .6f);
+        bar.setProgress(Math.round(saved * 100) - 10);
+        bar.setContentDescription("Opacity");
+        int pad = Ui.dp(this, 20);
+        bar.setPadding(pad, pad, pad, pad);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar view, int value, boolean user) {
+                screen.opacity((value + 10) / 100f);
+            }
+            @Override public void onStartTrackingTouch(SeekBar view) {}
+            @Override public void onStopTrackingTouch(SeekBar view) {}
+        });
+        show(new AlertDialog.Builder(this).setTitle("Opacity")
+                .setMessage("For Clear and other see-through skins.").setView(bar)
+                .setOnCancelListener(d -> {
+                    screen.opacity(saved);
+                    resumeGame();
+                })
+                .setPositiveButton("Done", (d, w) -> {
+                    playback.edit().putFloat("skin-opacity", (bar.getProgress() + 10) / 100f).apply();
+                    resumeGame();
+                }));
+    }
+
+    private void loadSkin(Configuration configuration) {
+        if (game == null || screen == null) return;
+        String id = skinId();
+        BuiltInSkin builtIn = BuiltInSkin.find(id);
+        int request = ++skinRequest;
+        screen.style(builtIn == null ? BuiltInSkin.CLASSIC : builtIn);
+        File file = skins.file(id);
+        if (file == null) {
+            screen.skin(null);
+            return;
+        }
+        boolean wide = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        boolean tablet = configuration.smallestScreenWidthDp >= 600;
+        screen.skin(null);
+        SKIN_LOADER.execute(() -> {
+            ControllerSkin.Layout result = null;
+            try {
+                result = ControllerSkin.read(this, file, wide, tablet);
+            } catch (Exception invalid) {
+                Logs.w("Could not read controller skin", invalid);
+            }
+            ControllerSkin.Layout layout = result;
+            runOnUiThread(() -> {
+                if (!isDestroyed() && skinRequest == request) screen.skin(layout);
+            });
+        });
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (!focused) clearInput();
+    }
+
+    private void build() {
+        FrameLayout area = new FrameLayout(this);
+        area.setBackgroundColor(Color.BLACK);
+        // Both children share these bounds, so surface and controller coordinates match.
+        FrameLayout stage = new FrameLayout(this);
+        SurfaceView video = new SurfaceView(this);
+        screen = new PlayerView(this, game.console(), getIntent().getBooleanExtra("smooth", false),
+                getIntent().getBooleanExtra("haptics", true), this::sendInput, this::pauseMenu);
+        screen.videoSurface(video);
+        stage.addView(video, new FrameLayout.LayoutParams(-1, -1));
+        stage.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        status = Ui.text(this, "Launching " + game.console().label + "…", 18, Ui.INK, true);
+        status.setGravity(Gravity.CENTER);
+        status.setBackgroundColor(Color.argb(235, 19, 18, 26));
+        stage.addView(status, new FrameLayout.LayoutParams(-1, -1));
+
+        menu = Ui.button(this, "Cancel", false);
+        menu.setTextSize(12);
+        menu.setMinHeight(Ui.dp(this, 36));
+        menu.setMinimumHeight(Ui.dp(this, 36));
+        menu.setBackground(Ui.clickable(this, 0x99383444, 18));
+        menu.setOnClickListener(v -> {
+            if (ready) pauseMenu();
+            else exitGame();
+        });
+        int width = Ui.dp(this, 76), height = Ui.dp(this, 36);
+        stage.addView(menu, new FrameLayout.LayoutParams(width, height));
+        tab = Ui.button(this, "", false);
+        tab.setTextSize(14);
+        tab.setPadding(0, 0, 0, 0);
+        tab.setMinHeight(height);
+        tab.setMinimumHeight(height);
+        tab.setBackground(Ui.clickable(this, 0x99383444, 18));
+        tab.setVisibility(View.INVISIBLE);
+        tab.setOnClickListener(v -> {
+            collapsed = !collapsed;
+            playback.edit().putBoolean(collapseKey(getResources().getConfiguration()), collapsed).apply();
+            applyCollapsed();
+        });
+        int tabWidth = Ui.dp(this, 44);
+        stage.addView(tab, new FrameLayout.LayoutParams(tabWidth, height));
+        screen.menuPlacement((x, y, skinHasMenu, tabX, tabY, showTab) -> {
+            tab.setTranslationX(tabX - tabWidth / 2f);
+            tab.setTranslationY(tabY - height / 2f);
+            tabAllowed = showTab;
+            tab.setVisibility(ready && showTab ? View.VISIBLE : View.INVISIBLE);
+            menu.setTranslationX(x - width / 2f);
+            menu.setTranslationY(y - height / 2f);
+            // INVISIBLE rather than GONE: this can run mid-layout, when a GONE view would stay unmeasured.
+            // Hide it when the skin draws its own, so it cannot steal touches from the game.
+            menu.setVisibility(skinHasMenu ? View.INVISIBLE : View.VISIBLE);
+        });
+        if (game.console() == Console.DS) {
+            screens = Ui.button(this, "", false);
+            screens.setTextSize(12);
+            screens.setPadding(0, 0, 0, 0);
+            int low = Ui.dp(this, 32);
+            screens.setMinHeight(low);
+            screens.setMinimumHeight(low);
+            screens.setBackground(Ui.clickable(this, 0x99383444, 16));
+            screens.setVisibility(View.INVISIBLE);
+            screens.setOnClickListener(v -> {
+                boolean only = !gameSettings.getBoolean("top-screen-only", false);
+                gameSettings.edit().putBoolean("top-screen-only", only).apply();
+                applyScreens(only);
+            });
+            stage.addView(screens, new FrameLayout.LayoutParams(width, low));
+            screen.screenPlacement((x, y) -> {
+                screens.setTranslationX(x - width / 2f);
+                screens.setTranslationY(y - low / 2f);
+            });
+            applyScreens(gameSettings.getBoolean("top-screen-only", false));
+        }
+        area.addView(stage, new FrameLayout.LayoutParams(-1, -1));
+        Ui.attach(this, area, 0, 0);
+    }
+
+    @Override public void frame(int[] pixels, int width, int height, float aspect) {
+        screen.accept(pixels, width, height, aspect);
+    }
+
+    @Override public void ready() {
+        status.setVisibility(View.GONE);
+        ready = true;
+        menu.setText("Pause");
+        tab.setVisibility(tabAllowed ? View.VISIBLE : View.INVISIBLE);
+        if (screens != null) screens.setVisibility(View.VISIBLE);
+    }
+
+    @Override public void failure(String message) {
+        ready = false;
+        menu.setEnabled(false);
+        tab.setVisibility(View.INVISIBLE);
+        if (screens != null) screens.setVisibility(View.INVISIBLE);
+        status.setText(message == null ? "Could not start the game." : message);
+        status.setVisibility(View.VISIBLE);
+        new AlertDialog.Builder(this).setTitle("Emulation stopped").setMessage(message)
+                .setPositiveButton("Back to library", (d, w) -> finish())
+                .setNeutralButton("Share logs", (d, w) -> Logs.share(this)).setOnCancelListener(d -> finish()).show();
+    }
+
+    @Override public Bitmap thumbnail() { return screen.thumbnail(); }
+
+    @Override public void message(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+
+    @SuppressLint("GestureBackNavigation") // API 32 and below use this fallback.
+    @Override public void onBackPressed() { handleBack(); }
+
+    private void handleBack() {
+        if (ready && !inMenu) pauseMenu();
+        else exitGame();
+    }
+
+    private void exitGame() {
+        if (session != null) {
+            EmulatorSession closing = session;
+            closing.close();
+            if (!ready) new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                // An unresponsive core can block its worker. The library runs in a separate process.
+                if (!closing.stopped()) Process.killProcess(Process.myPid());
+            }, 2500);
+        }
+        finish();
+    }
+
+    private void show(AlertDialog.Builder builder) {
+        AlertDialog next = builder.create();
+        dialog = next;
+        next.setOnDismissListener(d -> { if (dialog == next) dialog = null; });
+        next.show();
+    }
+
+    private AlertDialog.Builder resumeOnCancel(AlertDialog.Builder builder) {
+        return builder.setOnCancelListener(d -> resumeGame()).setNegativeButton("Resume", (d, w) -> resumeGame());
+    }
+
+    private void pauseMenu() {
+        if (!ready || inMenu) return;
+        inMenu = true;
+        clearInput();
+        session.paused(true);
+        showPauseItems();
+    }
+
+    private void showPauseItems() {
+        String[] choices = {"Save state", "Load state", "Undo last load", "Cheats",
+                fast ? "Disable fast forward" : "Fast forward " + speedName(speed), "Fast-forward speed", "Hold buttons",
+                showControls ? "Hide touch controls" : "Show touch controls", "Controller skin", "Map controller / keyboard",
+                "Restart game", "Save screenshot", "Back to library"};
+        show(resumeOnCancel(new AlertDialog.Builder(this).setTitle("Game paused")
+                .setItems(choices, (d, which) -> {
+                    switch (which) {
+                        case 0 -> slots(true);
+                        case 1 -> slots(false);
+                        case 2 -> {
+                            if (store.state(game, GameStore.UNDO).isFile()) load(GameStore.UNDO);
+                            else {
+                                message("There is no load to undo.");
+                                showPauseItems();
+                            }
+                        }
+                        case 3 -> cheats();
+                        case 4 -> {
+                            fast = !fast;
+                            session.fast(fast);
+                            resumeGame();
+                        }
+                        case 5 -> speeds();
+                        case 6 -> holdButtons();
+                        case 7 -> {
+                            showControls = !showControls;
+                            screen.controlsVisible(showControls);
+                            resumeGame();
+                        }
+                        case 8 -> skinPicker();
+                        case 9 -> mappings();
+                        case 10 -> show(new AlertDialog.Builder(this).setTitle("Restart game?")
+                                .setMessage("Progress since your last save may be lost.")
+                                .setOnCancelListener(cancel -> resumeGame())
+                                .setNegativeButton("Cancel", (cancel, w) -> showPauseItems())
+                                .setPositiveButton("Restart", (confirm, w) -> {
+                                    session.reset();
+                                    resumeGame();
+                                }));
+                        case 11 -> screenshot();
+                        case 12 -> exitGame();
+                    }
+                })));
+    }
+
+    private void screenshot() {
+        pendingScreenshot = screen.screenshot();
+        if (pendingScreenshot == null) {
+            message("The game has no frame to capture.");
+            showPauseItems();
+            return;
+        }
+        Intent target = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/png").putExtra(Intent.EXTRA_TITLE, game.title() + ".png");
+        startActivityForResult(target, CREATE_SCREENSHOT);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != CREATE_SCREENSHOT) return;
+        Bitmap screenshot = pendingScreenshot;
+        pendingScreenshot = null;
+        if (screenshot == null) return;
+        if (result == RESULT_OK && data != null && data.getData() != null) {
+            var uri = data.getData();
+            CHEAT_LOOKUP.execute(() -> {
+                String outcome = "Screenshot saved";
+                try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (output == null || !screenshot.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                        throw new IOException("Could not write screenshot");
+                    }
+                } catch (IOException | RuntimeException failure) {
+                    outcome = "Could not write screenshot";
+                } finally {
+                    screenshot.recycle();
+                }
+                final String text = outcome;
+                runOnUiThread(() -> { if (!isDestroyed()) message(text); });
+            });
+        } else screenshot.recycle();
+        if (session != null) resumeGame();
+    }
+
+    private void resumeGame() {
+        inMenu = false;
+        remapping = -1;
+        session.paused(false);
+        sendInput();
+    }
+
+    private void slots(boolean saving) {
+        SaveStatesDialog states = new SaveStatesDialog(this, store, game, gameSettings, saving,
+                new SaveStatesDialog.Listener() {
+                    @Override public void save(String slot) { PlayerActivity.this.save(slot); }
+                    @Override public void load(String slot) { PlayerActivity.this.load(slot); }
+                });
+        dialog = states;
+        states.setOnCancelListener(d -> showPauseItems());
+        states.setOnDismissListener(d -> { if (dialog == states) dialog = null; });
+        states.show();
+    }
+
+    private void save(String slot) {
+        if (SaveStatesDialog.locked(gameSettings, slot)) {
+            message("This save slot is locked.");
+            if (inMenu) resumeGame();
+            return;
+        }
+        session.save(slot, success -> {
+            message(success ? "State saved" : "The core could not save a state.");
+            if (inMenu) resumeGame();
+        });
+    }
+
+    private void load(String slot) {
+        session.load(slot, success -> {
+            message(success ? "State loaded" : "The state is missing or incompatible.");
+            if (inMenu) resumeGame();
+        });
+    }
+
+    private void cheats() {
+        CheatsDialog editor = new CheatsDialog(this, store, game, cheats, CHEAT_LOOKUP,
+                () -> session.cheats(cheats.active(game.console())));
+        dialog = editor;
+        editor.setOnCancelListener(d -> showPauseItems());
+        editor.setOnDismissListener(d -> { if (dialog == editor) dialog = null; });
+        editor.show();
+    }
+
+    private static String speedName(float speed) {
+        return (speed == Math.rint(speed) ? Integer.toString((int) speed) : Float.toString(speed)) + "×";
+    }
+
+    private void speeds() {
+        String[] names = new String[SPEEDS.length];
+        int current = -1;
+        for (int i = 0; i < SPEEDS.length; ++i) {
+            names[i] = speedName(SPEEDS[i]);
+            if (SPEEDS[i] == speed) current = i;
+        }
+        show(new AlertDialog.Builder(this).setTitle("Fast-forward speed for " + game.console().label)
+                .setOnCancelListener(d -> resumeGame()).setNegativeButton("Back", (d, w) -> showPauseItems())
+                .setSingleChoiceItems(names, current, (d, which) -> {
+                    speed = SPEEDS[which];
+                    playback.edit().putFloat("speed-" + game.console().name(), speed).apply();
+                    session.speed(speed);
+                    fast = true;
+                    session.fast(true);
+                    d.dismiss();
+                    resumeGame();
+                }));
+    }
+
+    private void holdButtons() {
+        int[] buttons;
+        String[] labels;
+        switch (game.console()) {
+            case GENESIS -> {
+                buttons = new int[]{PlayerView.Y, PlayerView.B, PlayerView.A};
+                labels = new String[]{"A", "B", "C"};
+            }
+            case SNES, DS -> {
+                buttons = new int[]{PlayerView.A, PlayerView.B, PlayerView.X, PlayerView.Y, PlayerView.L, PlayerView.R};
+                labels = new String[]{"A", "B", "X", "Y", "L", "R"};
+            }
+            case GBA, N64 -> {
+                buttons = new int[]{PlayerView.A, PlayerView.B, PlayerView.L, PlayerView.R};
+                labels = new String[]{"A", "B", "L", "R"};
+            }
+            default -> {
+                buttons = new int[]{PlayerView.A, PlayerView.B};
+                labels = new String[]{"A", "B"};
+            }
+        }
+        boolean[] selected = new boolean[buttons.length];
+        for (int i = 0; i < buttons.length; ++i) selected[i] = (screen.held() & (1 << buttons[i])) != 0;
+        show(new AlertDialog.Builder(this).setTitle("Hold buttons")
+                .setMultiChoiceItems(labels, selected, (d, index, enabled) -> {
+                    int mask = 1 << buttons[index];
+                    screen.held(enabled ? screen.held() | mask : screen.held() & ~mask);
+                }).setOnCancelListener(d -> resumeGame())
+                .setNeutralButton("Release all", (d, w) -> {
+                    screen.held(0);
+                    resumeGame();
+                }).setPositiveButton("Done", (d, w) -> resumeGame()));
+    }
+
+    private String keyMappingPrefix(InputDevice device) {
+        String descriptor = device == null ? "keyboard" : device.getDescriptor();
+        return "input-" + game.console().name() + "-" + descriptor + "-";
+    }
+
+    private void mappings() {
+        show(new AlertDialog.Builder(this).setTitle("Map controller / keyboard")
+                .setOnCancelListener(d -> resumeGame())
+                .setNegativeButton("Back", (d, w) -> showPauseItems())
+                .setItems(MAPPING_NAMES, (d, which) -> {
+                    remapping = MAPPING_IDS[which];
+                    AlertDialog capture = new AlertDialog.Builder(this).setTitle(MAPPING_NAMES[which])
+                            .setMessage("Press a key or button on the connected controller.")
+                            .setNegativeButton("Cancel", (cancel, w) -> {
+                                remapping = -1;
+                                mappings();
+                            }).setOnCancelListener(cancel -> resumeGame()).create();
+                    capture.setOnKeyListener((target, code, event) -> {
+                        if (code == KeyEvent.KEYCODE_ESCAPE) return false;
+                        if (!KeyEvent.isGamepadButton(code) && !event.isFromSource(InputDevice.SOURCE_KEYBOARD)) return false;
+                        if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() != 0) return true;
+                        String prefix = keyMappingPrefix(event.getDevice());
+                        SharedPreferences.Editor editor = controllerSettings.edit();
+                        for (var entry : controllerSettings.getAll().entrySet()) {
+                            if (entry.getKey().startsWith(prefix) && entry.getValue() instanceof Integer value
+                                    && value == remapping) editor.remove(entry.getKey());
+                        }
+                        editor.putInt(prefix + code, remapping).apply();
+                        remapping = -1;
+                        capture.dismiss();
+                        mappings();
+                        return true;
+                    });
+                    dialog = capture;
+                    capture.show();
+                }));
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (!ready || inMenu) return super.dispatchKeyEvent(event);
+        int code = event.getKeyCode();
+        int fallback = switch (code) {
+            case KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_Z -> PlayerView.A;
+            case KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_X -> PlayerView.B;
+            case KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_A -> PlayerView.X;
+            case KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_S -> PlayerView.Y;
+            case KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_Q -> PlayerView.L;
+            case KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_W -> PlayerView.R;
+            case KeyEvent.KEYCODE_BUTTON_L2 -> PlayerView.L2;
+            case KeyEvent.KEYCODE_BUTTON_R2 -> PlayerView.R2;
+            case KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_ENTER -> PlayerView.START;
+            case KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_SHIFT_RIGHT -> PlayerView.SELECT;
+            case KeyEvent.KEYCODE_DPAD_UP -> PlayerView.UP;
+            case KeyEvent.KEYCODE_DPAD_DOWN -> PlayerView.DOWN;
+            case KeyEvent.KEYCODE_DPAD_LEFT -> PlayerView.LEFT;
+            case KeyEvent.KEYCODE_DPAD_RIGHT -> PlayerView.RIGHT;
+            case KeyEvent.KEYCODE_F5 -> QUICK_SAVE;
+            case KeyEvent.KEYCODE_F8 -> QUICK_LOAD;
+            case KeyEvent.KEYCODE_TAB -> FAST_FORWARD;
+            case KeyEvent.KEYCODE_BUTTON_MODE, KeyEvent.KEYCODE_ESCAPE -> PAUSE;
+            default -> -1;
+        };
+        int mapped = controllerSettings.getInt(keyMappingPrefix(event.getDevice()) + code, fallback);
+        if (mapped < 0) return super.dispatchKeyEvent(event);
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        if (mapped >= QUICK_SAVE) {
+            if (down && event.getRepeatCount() == 0) {
+                if (mapped == QUICK_SAVE) save("quick");
+                else if (mapped == QUICK_LOAD) load("quick");
+                else if (mapped == PAUSE) pauseMenu();
+            }
+            if (mapped == FAST_FORWARD) session.fast(down || fast);
+        } else {
+            setController(event.getDeviceId());
+            int bit = 1 << mapped;
+            physicalButtons = down ? physicalButtons | bit : physicalButtons & ~bit;
+            sendInput();
+        }
+        return true;
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (!ready || inMenu || !event.isFromSource(InputDevice.SOURCE_JOYSTICK)
+                || event.getActionMasked() != MotionEvent.ACTION_MOVE) return super.dispatchGenericMotionEvent(event);
+        setController(event.getDeviceId());
+        x = axis(event, MotionEvent.AXIS_X);
+        y = axis(event, MotionEvent.AXIS_Y);
+        cx = axis(event, MotionEvent.AXIS_Z);
+        cy = axis(event, MotionEvent.AXIS_RZ);
+        float dx = event.getAxisValue(MotionEvent.AXIS_HAT_X), dy = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
+        if (game.console() != Console.N64) {
+            if (dx == 0) dx = x / 32767f;
+            if (dy == 0) dy = y / 32767f;
+        }
+        dpad = (dx < -.45f ? 1 << PlayerView.LEFT : 0) | (dx > .45f ? 1 << PlayerView.RIGHT : 0)
+                | (dy < -.45f ? 1 << PlayerView.UP : 0) | (dy > .45f ? 1 << PlayerView.DOWN : 0);
+        sendInput();
+        return true;
+    }
+
+    private static int axis(MotionEvent event, int axis) {
+        float value = event.getAxisValue(axis);
+        if (event.getDevice() == null) return 0;
+        InputDevice.MotionRange range = event.getDevice().getMotionRange(axis, event.getSource());
+        return range == null || Math.abs(value) <= Math.max(range.getFlat(), .13f) ? 0 : PlayerView.axis(value);
+    }
+
+    private void setController(int id) {
+        if (controllerId != id) {
+            physicalButtons = dpad = x = y = cx = cy = 0;
+            controllerId = id;
+        }
+    }
+
+    @Override public void onInputDeviceAdded(int id) {}
+    @Override public void onInputDeviceChanged(int id) { onInputDeviceRemoved(id); }
+    @Override public void onInputDeviceRemoved(int id) {
+        if (controllerId == id) clearInput();
+    }
+
+    private void startMotionSensors() {
+        if (game.console() != Console.GBA || !getIntent().getBooleanExtra("motion", false)) return;
+        motionSensors = getSystemService(SensorManager.class);
+        if (motionSensors == null) return;
+        Sensor tilt = motionSensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        Sensor rotation = motionSensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        if (tilt != null) motionSensors.registerListener(this, tilt, SensorManager.SENSOR_DELAY_GAME);
+        if (rotation != null) motionSensors.registerListener(this, rotation, SensorManager.SENSOR_DELAY_GAME);
+    }
+
+    @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+    @Override public void onSensorChanged(SensorEvent event) {
+        if (event.sensor.getType() == Sensor.TYPE_GYROSCOPE) {
+            gyro = PlayerView.axis(-event.values[2] / 4f);
+        } else {
+            float ax = event.values[0] / SensorManager.GRAVITY_EARTH;
+            float ay = event.values[1] / SensorManager.GRAVITY_EARTH;
+            int rotation = getWindowManager().getDefaultDisplay().getRotation();
+            switch (rotation) {
+                case Surface.ROTATION_0 -> { tiltX = PlayerView.axis(ax); tiltY = PlayerView.axis(-ay); }
+                case Surface.ROTATION_90 -> { tiltX = PlayerView.axis(-ay); tiltY = PlayerView.axis(-ax); }
+                case Surface.ROTATION_180 -> { tiltX = PlayerView.axis(-ax); tiltY = PlayerView.axis(ay); }
+                case Surface.ROTATION_270 -> { tiltX = PlayerView.axis(ay); tiltY = PlayerView.axis(ax); }
+                default -> { tiltX = 0; tiltY = 0; }
+            }
+        }
+        sendInput();
+    }
+
+    private void clearInput() {
+        if (screen == null) return;
+        screen.clearTouches();
+        physicalButtons = dpad = x = y = cx = cy = 0;
+        controllerId = -1;
+        if (session != null) {
+            session.fast(fast);
+            session.input(EmulatorSession.Input.NONE);
+        }
+    }
+
+    private void sendInput() {
+        if (session == null || inMenu) return;
+        var touch = screen.touchInput();
+        int buttons = touch.buttons() | physicalButtons | dpad;
+        if (game.console() == Console.N64) {
+            int a = 1 << PlayerView.A, b = 1 << PlayerView.B, y = 1 << PlayerView.Y;
+            int n64FaceButtons = ((buttons & a) != 0 ? b : 0) | ((buttons & b) != 0 ? y : 0);
+            buttons = (buttons & ~(a | b | y)) | n64FaceButtons;
+        }
+        session.input(new EmulatorSession.Input(buttons,
+                touch.x() == 0 ? x == 0 ? gyro : x : touch.x(), touch.y() == 0 ? y : touch.y(),
+                touch.cx() == 0 ? cx == 0 ? tiltX : cx : touch.cx(),
+                touch.cy() == 0 ? cy == 0 ? tiltY : cy : touch.cy(),
+                touch.touchX(), touch.touchY(), touch.touching()));
+    }
+}
