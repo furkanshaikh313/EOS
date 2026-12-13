@@ -524,11 +524,12 @@ final class PlayerView extends View {
         } else {
             add(DIRECTION, "", left, center, pad, pad, false);
             if (console == Console.SNES || console == Console.DS) {
-                float spread = size * .80f; // Leaves a visible gap between neighbouring face buttons.
-                add(Y, "Y", right - spread, center, size, size, true);
-                add(A, "A", right + spread, center, size, size, true);
-                add(X, "X", right, center - spread, size, size, true);
-                add(B, "B", right, center + spread, size, size, true);
+                // Slightly smaller and further apart, so neighbours have a visible gap but the group stays clear of L and R.
+                float face = size * .92f, spread = size * .78f;
+                add(Y, "Y", right - spread, center, face, face, true);
+                add(A, "A", right + spread, center, face, face, true);
+                add(X, "X", right, center - spread, face, face, true);
+                add(B, "B", right, center + spread, face, face, true);
             } else if (console == Console.GENESIS) {
                 add(Y, "A", right - size * .9f, center + size * .38f, size * .85f, size * .85f, true);
                 add(B, "B", right, center, size * .85f, size * .85f, true);
@@ -544,7 +545,7 @@ final class PlayerView extends View {
             float micX = centerX, micWidth = size * 1.05f;
             if (!wide) {
                 // Midway between the D-pad and Y, narrowed so it touches neither.
-                float from = left + pad / 2, to = right - size * 1.30f, gap = Ui.dp(getContext(), 12);
+                float from = left + pad / 2, to = right - size * 1.24f, gap = Ui.dp(getContext(), 12);
                 micX = (from + to) / 2;
                 micWidth = Math.max(size * .7f, Math.min(micWidth, to - from - gap * 2));
             }
