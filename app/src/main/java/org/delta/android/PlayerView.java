@@ -399,20 +399,24 @@ final class PlayerView extends View {
             placeScreenButton(other[0], other[1]);
             menuPlacement.place(w - inset * 1.7f, inset, hasMenu, tab[0], tab[1], true);
         } else if (showControls && wide()) {
-            float x = inset * 1.7f, beside = x + Ui.dp(getContext(), 66);
+            float x = inset * 1.7f, beside = x + Ui.dp(getContext(), 70); // 10dp between Pause and the tab.
             // On the left panel's inner edge, or right beside Pause once the panels are gone.
             float tab = collapsed || style == BuiltInSkin.CLEAR ? beside
                     : Math.max(beside, panelSide - Ui.dp(getContext(), 32));
             menuPlacement.place(x, inset, false, tab, inset, true);
             placeScreenButton(w - x, inset);
         } else if (showControls) {
-            float y = panelTop + inset, mic = y, select = h;
+            float y = panelTop + inset, mic = y, micX = w / 2, select = h;
             for (Control control : controls) {
-                if (control.id == L2) mic = control.bounds.bottom;
+                if (control.id == L2) {
+                    mic = control.bounds.bottom;
+                    micX = control.bounds.centerX();
+                }
                 if (control.id == SELECT) select = control.bounds.top;
             }
-            placeScreenButton(w / 2, (mic + select) / 2); // In the gap under Mic.
-            menuPlacement.place(w / 2 - Ui.dp(getContext(), 24), y, false, w / 2 + Ui.dp(getContext(), 40), y, true);
+            placeScreenButton(micX, (mic + select) / 2); // In the gap under Mic.
+            // Pause (76dp) and the tab (44dp), 10dp apart, centered together between L and R.
+            menuPlacement.place(w / 2 - Ui.dp(getContext(), 27), y, false, w / 2 + Ui.dp(getContext(), 43), y, true);
         } else {
             placeScreenButton(w - inset * 1.7f, inset);
             menuPlacement.place(inset * 1.7f, inset, false, 0, 0, false); // Corner, clear of the picture.
@@ -488,8 +492,16 @@ final class PlayerView extends View {
         boolean shoulders = console == Console.SNES || console == Console.N64 || console == Console.GBA || console == Console.DS;
         if (shoulders) {
             float r = console == Console.N64 && sideways ? right + size * .36f : right; // Leaves room for Z.
-            add(L, "L", left, top + size * .53f, size * 1.45f, size * .64f, false);
-            add(R, "R", r, top + size * .53f, size * 1.45f, size * .64f, false);
+            float shoulder = size * 1.45f, l = left;
+            if (!wide) {
+                // Keep L and R a clear gap from Pause and the collapse tab, which sit between them.
+                float edge = Ui.dp(getContext(), 10), inner = getWidth() / 2f - Ui.dp(getContext(), 65 + 12);
+                shoulder = Math.min(shoulder, inner - edge);
+                l = Math.min(left, inner - shoulder / 2);
+                r = Math.max(r, getWidth() - (inner - shoulder / 2));
+            }
+            add(L, "L", l, top + size * .53f, shoulder, size * .64f, false);
+            add(R, "R", r, top + size * .53f, shoulder, size * .64f, false);
         }
         if (console == Console.N64) {
             if (sideways) {
@@ -512,10 +524,12 @@ final class PlayerView extends View {
         } else {
             add(DIRECTION, "", left, center, pad, pad, false);
             if (console == Console.SNES || console == Console.DS) {
-                add(Y, "Y", right - size * .72f, center, size, size, true);
-                add(A, "A", right + size * .72f, center, size, size, true);
-                add(X, "X", right, center - size * .72f, size, size, true);
-                add(B, "B", right, center + size * .72f, size, size, true);
+                // Slightly smaller and further apart, so neighbours have a visible gap but the group stays clear of L and R.
+                float face = size * .92f, spread = size * .78f;
+                add(Y, "Y", right - spread, center, face, face, true);
+                add(A, "A", right + spread, center, face, face, true);
+                add(X, "X", right, center - spread, face, face, true);
+                add(B, "B", right, center + spread, face, face, true);
             } else if (console == Console.GENESIS) {
                 add(Y, "A", right - size * .9f, center + size * .38f, size * .85f, size * .85f, true);
                 add(B, "B", right, center, size * .85f, size * .85f, true);
@@ -528,8 +542,15 @@ final class PlayerView extends View {
         float bottom = top + height * .87f;
         float centerX = (left + right) / 2;
         if (console == Console.DS) {
-            add(L2, "Mic", wide ? left + size * .78f : centerX, wide ? bottom : center + size * .04f,
-                    size * 1.05f, size * .6f, false);
+            float micX = centerX, micWidth = size * 1.05f;
+            if (!wide) {
+                // Midway between the D-pad and Y, narrowed so it touches neither.
+                float from = left + pad / 2, to = right - size * 1.24f, gap = Ui.dp(getContext(), 12);
+                micX = (from + to) / 2;
+                micWidth = Math.max(size * .7f, Math.min(micWidth, to - from - gap * 2));
+            }
+            add(L2, "Mic", wide ? left + size * .78f : micX, wide ? bottom : center + size * .04f,
+                    micWidth, size * .6f, false);
         }
         if (console == Console.N64 || console == Console.GENESIS) {
             add(START, "Start", wide ? right : centerX, bottom, size * 1.32f, size * .64f, false);
