@@ -373,6 +373,18 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         menu.setText("Pause");
         tab.setVisibility(tabAllowed ? View.VISIBLE : View.INVISIBLE);
         if (screens != null) screens.setVisibility(View.VISIBLE);
+        explainSilence();
+    }
+
+    private void explainSilence() {
+        var audio = getSystemService(android.media.AudioManager.class);
+        if (getIntent().getBooleanExtra("mute", false)) {
+            Logs.i("Audio is muted in Settings");
+            message("Sound is off. Turn off \u201cMute audio\u201d in Settings.");
+        } else if (audio != null && audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == 0) {
+            Logs.i("Media volume is zero");
+            message("Your phone\u2019s media volume is at zero.");
+        }
     }
 
     @Override public void failure(String message) {
