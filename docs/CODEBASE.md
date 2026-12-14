@@ -18,6 +18,7 @@ docs/                   these documents
 | --- | --- |
 | `LibraryActivity` | Library screen, search, filters, import, settings, BIOS and skin files, covers, shortcuts |
 | `GameStore` | Game database, import with size limits, save paths, metadata and cheat lookup |
+| `Backup` | One-file backup, checking it, and merging it into this install |
 | `Console` | The seven systems: names, cores, colors, file extensions |
 | `PlayerActivity` | Game screen, pause menu, keyboard and controller input, sensors, skin picker, collapse and one-screen buttons |
 | `PlayerView` | Draws the picture and controls, lays them out, and turns touches into input |
