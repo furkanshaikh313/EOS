@@ -186,9 +186,6 @@ final class GameStore extends SQLiteOpenHelper {
             int entries = 0, supported = 0;
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
-                if (entries == 0 && entry.getName().equals(Backup.MANIFEST)) {
-                    throw new IOException("This is an EOS backup. Use Settings → Files & backup → Restore a backup.");
-                }
                 if (++entries > MAX_ARCHIVE_ENTRIES) throw new IOException("Archive has too many entries");
                 String path = entry.getName().replace('\\', '/');
                 String name = path.substring(path.lastIndexOf('/') + 1);
@@ -273,7 +270,13 @@ final class GameStore extends SQLiteOpenHelper {
             File destination = rom(game);
             Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING);
             try {
-                insert(game);
+                ContentValues values = new ContentValues();
+                values.put("id", game.id());
+                values.put("title", game.title());
+                values.put("console", game.console().name());
+                values.put("extension", game.extension());
+                values.put("cover", game.cover());
+                getWritableDatabase().insertOrThrow("games", null, values);
             } catch (RuntimeException error) {
                 Files.deleteIfExists(destination.toPath());
                 throw error;
@@ -282,27 +285,6 @@ final class GameStore extends SQLiteOpenHelper {
         } finally {
             Files.deleteIfExists(temporary.toPath());
         }
-    }
-
-    private void insert(Game game) {
-        ContentValues values = new ContentValues();
-        values.put("id", game.id());
-        values.put("title", game.title());
-        values.put("console", game.console().name());
-        values.put("extension", game.extension());
-        values.put("cover", game.cover());
-        values.put("played", game.played());
-        getWritableDatabase().insertOrThrow("games", null, values);
-    }
-
-    /** Adds a game from a backup. A game that is already here keeps its own details. */
-    synchronized boolean restore(Game game, File rom) throws IOException {
-        Game existing = find(game.id());
-        File destination = rom(existing == null ? game : existing);
-        if (!destination.isFile()) Files.move(rom.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        if (existing != null) return false;
-        insert(game);
-        return true;
     }
 
     private String[] metadata(String id) {

@@ -69,19 +69,6 @@ N64 uses OpenGL ES 3. The core draws to an off-screen buffer, and the picture is
 - If a core rejects an in-game save, EOS leaves the file alone rather than overwriting it.
 - N64 "Restart" is a full power cycle that saves first. The core's soft reset could leave a game stuck.
 
-## Moving to another install
-
-Installing a newer EOS over an older one keeps everything, as long as both have the same signing key. `Backup` covers the rest: uninstalling, another phone, or a future change of signing key.
-
-- The backup is a ZIP. Its first entry, `eos-backup.json`, lists every file with its size and date, plus the library and settings.
-- Restoring unpacks into `files/restoring/` and checks everything first. A damaged file changes nothing.
-- Restoring adds and does not erase. If both sides have progress in a game, the player picks which continues, and the other automatic save becomes a normal save. The other in-game save stays in the game's folder as `battery-<time>.sav`, which the app does not show.
-- Only known paths and setting types are accepted, and games must match their content hash.
-- The player process is stopped first, because it would write its old copy of the settings over the restored ones.
-- **A new setting must be added to `Backup.accepts`**, or it is left out. The log says so.
-- The microphone setting is left out, because a new install has not been given permission.
-- Android may also offer to keep app data when uninstalling (`hasFragileUserData`). Kept data only works with a build that has the same signing key.
-
 ## Files on the phone
 
 Inside the app's private `files/` folder:
