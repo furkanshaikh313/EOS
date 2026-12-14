@@ -20,6 +20,7 @@
 - Unlimited save states with pictures, names and locks
 - Quick save and load, automatic saves
 - Backups of replaced saves, and undo for the last load
+- Back up games, saves, skins and settings to one file, and restore it on a new install or another phone
 
 **Cheats**
 - A list with a switch for each cheat, names, and multi-line codes
@@ -52,5 +53,5 @@
 
 - A release signing key, needed before wide sharing
 - Faster N64 graphics, by avoiding the picture read-back
-- Automatic backup of saves outside the app
+- Automatic backups; today the player starts them
 - Testing on more real phones and on tablets

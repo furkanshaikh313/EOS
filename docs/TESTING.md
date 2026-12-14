@@ -57,10 +57,17 @@ Audio: game peak 16785, speed 99%, dropouts 2, played 163400, media volume 5/15,
 | Share logs | Report created and share sheet opened |
 | Sound | Measured on NES, SNES, Game Boy, GBA, DS and Genesis |
 | Retro skin | All seven consoles in all four layouts, DS one-screen mode, and a button press |
+| Update from 1.1 to 1.2 | All 62 files unchanged |
+| Back up, uninstall, install, restore | Saves, dates, names, locks, cheats and settings unchanged |
+| Restore with different progress on both sides | Both choices; no save state lost |
+| Restore twice; cut-off, altered and unrelated files | Nothing added or changed |
+| Saves-only backup, then importing the game | Saves attached to the game |
+| Uninstall with "Keep app data" | Yes, on the emulator; phone makers may differ |
 
 ## Not verified
 
 - N64 sound
+- Backups on a real phone, between two phones, to cloud folders, or with very large libraries
 - The sound fix on a real phone
 - DS touch while the panel is collapsed
 - Tablets, Chromebooks, and a range of real phones

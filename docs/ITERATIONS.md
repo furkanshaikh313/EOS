@@ -64,6 +64,11 @@ The port built cleanly and ran games for all seven systems, but it looked basic 
 ### 15. Project context (14 Dec)
 - These documents, the scripts in `tools/testing`, and the `project-context` branch.
 
+### 16. Moving saves between installs (14 Dec, version 1.2)
+- **Request:** bring old save states into a newly installed version.
+- Updating in place already kept them. Added one-file backup and restore, and Android's "keep app data" choice.
+- An empty save file stopped the first restore test partway, because a missing file also has length 0. Fixed.
+
 ## Lessons
 
 - Test what the player experiences: measure the sound, look at the screen.

@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ShortcutInfo;
 import android.content.pm.ShortcutManager;
 import android.content.pm.PackageManager;
@@ -14,11 +15,14 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.text.format.Formatter;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.BaseAdapter;
 import android.widget.Button;
@@ -37,8 +41,10 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.file.Files;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -46,7 +52,7 @@ import java.util.concurrent.Executors;
 
 public final class LibraryActivity extends Activity {
     private static final String PLAY_GAME = "org.delta.android.PLAY";
-    private static final int IMPORT = 1, ART = 2, BIOS = 3, SAVE_IN = 4, SAVE_OUT = 5, SKIN = 6, MICROPHONE = 7;
+    private static final int IMPORT = 1, ART = 2, BIOS = 3, SAVE_IN = 4, SAVE_OUT = 5, SKIN = 6, MICROPHONE = 7, BACK_UP = 8, RESTORE = 9;
     private static final long IMAGE_LIMIT = 12L * 1024 * 1024;
     private static final ExecutorService STORAGE = Executors.newSingleThreadExecutor();
     private static final ExecutorService ARTWORK = Executors.newFixedThreadPool(2);
@@ -54,12 +60,14 @@ public final class LibraryActivity extends Activity {
     private TextView heading, empty, progress;
     private GameAdapter adapter;
     private LinearLayout filters;
-    private Button importButton;
+    private Button importButton, restoreButton;
     private Console filter;
     private List<GameStore.Game> games = Collections.emptyList();
     private String query = "", selectedId, selectedBios;
     private String requestedGame;
-    private boolean busy;
+    private boolean busy, backupGames;
+    /** A backup or restore outlives this screen, and games must stay closed until it ends. */
+    private static boolean transferring;
     private boolean launching;
 
     @Override protected void onCreate(Bundle saved) {
@@ -68,10 +76,12 @@ public final class LibraryActivity extends Activity {
         if (saved != null) {
             selectedId = saved.getString("selected");
             selectedBios = saved.getString("bios");
+            backupGames = saved.getBoolean("backup-games");
             if (saved.getString("filter") != null) filter = Console.valueOf(saved.getString("filter"));
             query = saved.getString("query", "");
         }
         build();
+        if (transferring) setBusy(true, "Still working on your backup…");
         if (saved == null) acceptShortcut(getIntent());
     }
 
@@ -89,6 +99,7 @@ public final class LibraryActivity extends Activity {
         super.onSaveInstanceState(out);
         out.putString("selected", selectedId);
         out.putString("bios", selectedBios);
+        out.putBoolean("backup-games", backupGames);
         out.putString("query", query);
         if (filter != null) out.putString("filter", filter.name());
     }
@@ -180,8 +191,16 @@ public final class LibraryActivity extends Activity {
         empty = Ui.text(this, "", 16, Ui.MUTED, false);
         empty.setGravity(Gravity.CENTER);
         empty.setPadding(dp(20), dp(20), dp(20), dp(20));
-        gallery.addView(empty, new FrameLayout.LayoutParams(-1, -1));
-        grid.setEmptyView(empty);
+        LinearLayout nothing = Ui.column(this);
+        nothing.setGravity(Gravity.CENTER);
+        nothing.addView(empty);
+        restoreButton = Ui.button(this, "Restore a backup", false);
+        restoreButton.setOnClickListener(v -> openDocument(RESTORE, "*/*", false));
+        LinearLayout.LayoutParams restoreLayout = new LinearLayout.LayoutParams(-2, -2);
+        restoreLayout.gravity = Gravity.CENTER_HORIZONTAL;
+        nothing.addView(restoreButton, restoreLayout);
+        gallery.addView(nothing, new FrameLayout.LayoutParams(-1, -1));
+        grid.setEmptyView(nothing);
         content.addView(gallery, new LinearLayout.LayoutParams(-1, 0, 1));
         content.setFocusableInTouchMode(true);
         content.requestFocus();
@@ -251,13 +270,14 @@ public final class LibraryActivity extends Activity {
             if (game.title().toLowerCase(Locale.ROOT).contains(term)) adapter.visible.add(game);
         }
         heading.setText(filter == null ? "Library" : filter.title);
-        empty.setText(games.isEmpty() ? "Import a game ROM or ZIP to start playing."
+        restoreButton.setVisibility(games.isEmpty() ? View.VISIBLE : View.GONE);
+        empty.setText(games.isEmpty() ? "Import a game ROM or ZIP to start playing.\n\nComing from another install? Bring your games and saves with you."
                 : "No games match this view.");
         adapter.notifyDataSetChanged();
     }
 
     private void play(GameStore.Game game) {
-        if (busy || launching) return;
+        if (busy || transferring || launching) return;
         launching = true;
         var prefs = getSharedPreferences("settings", MODE_PRIVATE);
         Intent intent = new Intent(this, PlayerActivity.class).putExtra("game", game.id())
@@ -334,7 +354,7 @@ public final class LibraryActivity extends Activity {
                         requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MICROPHONE);
                     } else prefs.edit().putBoolean(keys[which], checked).apply();
                 })
-                .setNeutralButton("Files", (dialog, which) -> files())
+                .setNeutralButton("Files & backup", (dialog, which) -> files())
                 .setNegativeButton("Share logs", (dialog, which) -> Logs.share(this))
                 .setPositiveButton("Done", null).show();
     }
@@ -348,13 +368,122 @@ public final class LibraryActivity extends Activity {
     }
 
     private void files() {
-        new AlertDialog.Builder(this).setTitle("Game files")
-                .setItems(new String[]{"Install BIOS", "Import controller skin", "Remove controller skin"},
+        new AlertDialog.Builder(this).setTitle("Files & backup")
+                .setItems(new String[]{"Install BIOS", "Import controller skin", "Remove controller skin",
+                                "Back up games and saves", "Restore a backup"},
                         (d, which) -> {
                             if (which == 0) chooseBios();
                             if (which == 1) openDocument(SKIN, "*/*", false);
                             if (which == 2) removeSkin();
+                            if (which == 3) chooseBackup();
+                            if (which == 4) openDocument(RESTORE, "*/*", false);
                         }).setNegativeButton("Back", (d, w) -> settings()).show();
+    }
+
+    private void chooseBackup() {
+        Backup backup = new Backup(this);
+        new AlertDialog.Builder(this).setTitle("Back up")
+                .setItems(new String[]{
+                        "Everything, including games (" + Formatter.formatShortFileSize(this, backup.size(true)) + ")",
+                        "Saves and settings only (" + Formatter.formatShortFileSize(this, backup.size(false)) + ")"}, (d, which) -> {
+                    backupGames = which == 0;
+                    String date = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date());
+                    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .putExtra(Intent.EXTRA_TITLE, "EOS backup " + date + ".zip"), BACK_UP);
+                }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void backUp(Uri uri) {
+        boolean withGames = backupGames;
+        transfer(true, "Backing up… Keep EOS open.");
+        STORAGE.execute(() -> {
+            String outcome = "Backup saved. Keep it somewhere other than this phone if you plan to reset or change it.";
+            try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+                if (output == null) throw new java.io.IOException("Could not open destination");
+                new Backup(this).write(output, withGames);
+            } catch (Exception error) {
+                Logs.w("Backup failed", error);
+                outcome = "The backup could not be saved. " + error.getMessage();
+                try {
+                    DocumentsContract.deleteDocument(getContentResolver(), uri);
+                } catch (Exception kept) {
+                    Logs.w("Could not remove the unfinished backup", kept);
+                }
+            }
+            finishTransfer("Back up", outcome);
+        });
+    }
+
+    private void restore(Uri uri) {
+        transfer(true, "Checking the backup… Keep EOS open.");
+        STORAGE.execute(() -> {
+            Backup backup = new Backup(this);
+            try (InputStream input = store.open(uri)) {
+                Backup.Pending pending = backup.open(input);
+                runOnUiThread(() -> {
+                    if (isDestroyed()) {
+                        STORAGE.execute(backup::discard);
+                        finishTransfer("Restore", "Restoring stopped. Nothing was changed.");
+                    } else if (pending.conflicts() == 0) apply(backup, pending, true);
+                    else new AlertDialog.Builder(this).setTitle("Which progress should continue?")
+                            .setMessage((pending.conflicts() == 1 ? "One game has" : pending.conflicts() + " games have")
+                                    + " different progress here and in the backup.\n\nThe other automatic save will be kept under Load state.")
+                            .setPositiveButton("Use backup", (d, w) -> apply(backup, pending, true))
+                            .setNegativeButton("Keep current", (d, w) -> apply(backup, pending, false))
+                            .setNeutralButton("Cancel", (d, w) -> d.cancel())
+                            .setOnCancelListener(d -> {
+                                STORAGE.execute(backup::discard);
+                                finishTransfer("Restore", null);
+                            }).show();
+                });
+            } catch (Exception error) {
+                Logs.w("Could not open backup", error);
+                finishTransfer("Restore", error.getMessage());
+            }
+        });
+    }
+
+    private void apply(Backup backup, Backup.Pending pending, boolean preferBackup) {
+        STORAGE.execute(() -> {
+            String title = "Restore finished", outcome;
+            try {
+                Backup.Result result = backup.apply(pending, preferBackup);
+                outcome = "Games added: " + result.games() + "\nSave files added: " + result.saves();
+                if (!result.missing().isEmpty()) {
+                    outcome += "\n\nThese saves are waiting for their games. Import the same game files to use them:\n"
+                            + String.join("\n", result.missing());
+                }
+            } catch (Exception error) {
+                Logs.e("Restore failed", error);
+                title = "Restore stopped";
+                outcome = "Not everything could be restored. You can safely try again. " + error.getMessage();
+            }
+            finishTransfer(title, outcome);
+        });
+    }
+
+    private void transfer(boolean active, String message) {
+        transferring = active;
+        setBusy(active, message);
+        // Turning or sleeping would interrupt a long copy.
+        setRequestedOrientation(active ? ActivityInfo.SCREEN_ORIENTATION_LOCKED : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        if (active) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private void finishTransfer(String title, String message) {
+        runOnUiThread(() -> {
+            transferring = false;
+            if (isDestroyed()) {
+                if (message != null) Toast.makeText(getApplicationContext(), message, Toast.LENGTH_LONG).show();
+                return;
+            }
+            transfer(false, "");
+            refresh();
+            if (message != null) new AlertDialog.Builder(this).setTitle(title).setMessage(message)
+                    .setPositiveButton("OK", null).show();
+        });
     }
 
     private void removeSkin() {
@@ -428,6 +557,12 @@ public final class LibraryActivity extends Activity {
             return;
         }
         Uri uri = intent.getData();
+        if (request == BACK_UP || request == RESTORE) {
+            if (uri == null || busy) return;
+            if (request == BACK_UP) backUp(uri);
+            else restore(uri);
+            return;
+        }
         GameStore.Game game = store.find(selectedId);
         String bios = selectedBios;
         if (uri == null || (request == BIOS ? bios == null : request != SKIN && game == null)) return;
@@ -518,8 +653,12 @@ public final class LibraryActivity extends Activity {
         }
     }
 
-    private void setBusy(boolean active) {
+    private void setBusy(boolean active) { setBusy(active, "Importing…"); }
+
+    private void setBusy(boolean active, String message) {
         busy = active;
+        progress.setText(message);
+        restoreButton.setEnabled(!active);
         importButton.setEnabled(!active);
         progress.setVisibility(active ? View.VISIBLE : View.GONE);
     }
