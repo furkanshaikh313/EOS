@@ -2,6 +2,8 @@
 
 This workspace builds EOS, an Android port of Delta, for Android 8.0 or newer on 64-bit ARM or x86-64. The app uses an Android game library, the system file picker, and a native Libretro player. [The original Delta repository](https://github.com/rileytestut/Delta) is the upstream reference. The supplied Apple source and Xcode projects are archived under [legacy/ios](legacy/ios/README.md).
 
+The full project context, including architecture, design, development history and working instructions, is in [docs](docs/README.md).
+
 ## Build and install
 
 On Windows, run the following from PowerShell. The build script uses the workspace's JDK 21 and Android SDK when available. On a fresh checkout, set `JAVA_HOME` to JDK 17 or 21 and point `ANDROID_HOME` to an Android SDK with Platform 36, Build Tools 35.0.0, NDK 28.2.13676358, CMake 3.22.1, and Platform-Tools.
@@ -22,7 +24,7 @@ On macOS or Linux, use `./gradlew :app:assembleDebug :app:lintDebug` with that J
 
 - Use **Import** for ROMs and ZIPs, **Search games** to filter by title, and the console buttons to browse one system.
 - Long-press a game to rename it, replace its cover, transfer an in-game save, or remove the ROM while keeping your saves.
-- The pause menu has three manual save slots, a quick slot, an automatic slot, slot locks, a cheat editor with CheatBase lookup, fast-forward, hold buttons, and controller remapping.
+- The pause menu has unlimited save states with previews, names, locks and backups, a quick slot, automatic saves, a cheat list with CheatBase lookup, fast-forward from 1.5× to 8×, hold buttons, and controller remapping.
 - You can save the current gameplay frame as a PNG from the pause menu or reopen recent games from Android launcher shortcuts.
 - Install compatible BIOS files and controller skins via **Settings → Files**. Pick between built-in and imported skins, per game or per console, from the pause menu. Standard phone and tablet layouts support PNG or PDF artwork and mapped controls. The built-in controls are used for unsupported layouts.
 - The physical-controller defaults follow Android controller events. Keyboard defaults include arrows, **Z/X** for **A/B**, **Enter** for **Start**, **F5** for quick save, **F8** for quick load, and **Tab** for fast-forward.

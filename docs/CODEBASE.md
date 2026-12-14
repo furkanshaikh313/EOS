@@ -1,0 +1,73 @@
+# Codebase guide
+
+```
+app/                    the Android app
+  src/main/java/org/delta/android/
+  src/main/cpp/         the bridge to Libretro cores
+  src/main/assets/      OpenVGDB (titles, covers) and CheatBase
+  src/main/res/         icon, theme, backup rules
+  src/main/jniLibs/     downloaded cores, not in Git
+legacy/ios/             Delta's original iOS source, for reference only
+tools/                  build, core download and test scripts
+docs/                   these documents
+```
+
+## Java files
+
+| File | Responsibility |
+| --- | --- |
+| `LibraryActivity` | Library screen, search, filters, import, settings, BIOS and skin files, covers, shortcuts |
+| `GameStore` | Game database, import with size limits, save paths, metadata and cheat lookup |
+| `Console` | The seven systems: names, cores, colors, file extensions |
+| `PlayerActivity` | Game screen, pause menu, keyboard and controller input, sensors, skin picker, collapse and one-screen buttons |
+| `PlayerView` | Draws the picture and controls, lays them out, and turns touches into input |
+| `EmulatorSession` | The worker: runs the core, timing, audio, microphone, saves, cheats |
+| `FramePacer` | Turns screen refreshes into game frames |
+| `BuiltInSkin` | Colors of the built-in skins for each console |
+| `SkinStore` | Installed skins and each console's choice |
+| `ControllerSkin` | Reads `.deltaskin` files |
+| `SaveStatesDialog` | Save and load screens, backups |
+| `CheatList`, `CheatsDialog` | Stored cheats; the cheat editor and search |
+| `Logs`, `LogProvider`, `EosApp` | Log files, the shared report, startup |
+| `Ui` | Shared colors, buttons, text and layout helpers |
+
+`retro_session.cpp` implements the Libretro callbacks: video, audio, input, options, OpenGL and microphone. `libretro.h` is the upstream header; do not edit it.
+
+## Where settings live
+
+| Store | Keys |
+| --- | --- |
+| `settings` (library process) | `mute`, `smooth`, `haptics`, `motion`, `mic` |
+| `playback` (player) | `speed-<CONSOLE>`, `skin-opacity`, `collapsed-<CONSOLE>-upright`, `collapsed-<CONSOLE>-sideways` |
+| `game-<sha1>` (player) | `cheat-list`, `skin`, `top-screen-only`, save names and locks; `cheats` is an older format that is still read |
+| `controller-mappings` (player) | Button remapping |
+| `files/skins/<CONSOLE>/choice.txt` | The console's skin |
+
+## Inside `PlayerView`
+
+- `layoutControls` divides the screen, `placeControls` positions each button, and `placeMenu` positions Pause, the collapse tab and the screens button.
+- `drawDeck` draws the body, and `drawControl` each button.
+- `look()` gives the skin actually in use: a collapsed panel uses Clear, except for Retro, which keeps its own buttons.
+- `usingSkin()` is true for an imported skin, and false while collapsed or in one-screen mode. Those modes use the built-in layout, because a skin's artwork has a fixed shape.
+
+## Recipes
+
+**Add a built-in skin:** add a value to `BuiltInSkin`, then give it a `theme` and `face` and `faceInk` colors. The picker lists it automatically. Anything beyond colors is drawn in `PlayerView`; follow the `retro()` checks.
+
+**Move a button:** change `placeControls`, then check every combination in [TESTING.md](TESTING.md).
+
+**Add a pause menu item:** add the label and the matching `case` in `PlayerActivity`. The numbers depend on position.
+
+**Change a core option:** see `Session::open` in `retro_session.cpp`.
+
+**Add a system:** add it to `Console`, add its core to `tools/fetch-android-cores.ps1`, then add colors in `BuiltInSkin` and a layout in `PlayerView`.
+
+## Traps
+
+- **Overlay buttons must be `INVISIBLE`, not `GONE`.** They can be updated in the middle of layout, and a `GONE` view stays unmeasured and never appears.
+- **Cheat length:** some cores copy a code into a 256-byte buffer and crash beyond it. `CheatList.active` splits long codes. Cheats are reapplied at launch, so a bad one would crash the game every time.
+- **Button IDs follow Libretro.** On Genesis, the A, B and C labels map to `Y`, `B` and `A`.
+- **The DS picture** is both screens in one image, with the top one first. The bottom half is the touch screen.
+- **Modes combine.** Check one-screen mode wherever `collapsed` is checked.
+- **Line endings:** this code is edited on Windows. Scripts that change files should keep each file's existing line endings.
+- **`Delta` names** remain in the package, log tag, database, theme and some messages. They are harmless. Do not rename the package.

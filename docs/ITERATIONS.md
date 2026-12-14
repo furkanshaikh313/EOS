@@ -1,0 +1,73 @@
+# Development iterations
+
+In order. Dates are from 2026. The first working port was made before 11 December; the main README and the code describe it.
+
+### 1. Status check (11 Dec)
+The port built cleanly and ran games for all seven systems, but it looked basic and did not feel smooth.
+
+### 2. Look and smoothness
+- Full-width picture, shaded controls, and a small Pause button instead of a title bar.
+- Frames follow the screen refresh rather than a timer, and the picture has its own surface.
+- Sound speed is adjusted slightly to stay in step.
+- Emulator measurements were too noisy to prove a smoothness gain, and this was reported as unproven.
+
+### 3. Save states
+- Unlimited saves with pictures, names, locks, backups and undo, replacing three fixed slots. Old saves still appear.
+
+### 4. N64 restart
+- **Problem:** restarting could hang an N64 game. The oldest build did it too.
+- **Cause:** the core offers only a soft reset.
+- **Fix:** a full power cycle that saves first and reapplies cheats.
+
+### 5. Cheats and speeds
+- A switch per cheat, easier CheatBase search, correct multi-line codes, and five fast-forward speeds.
+- **Bug found while testing:** a long SNES cheat overran a 256-byte buffer in the core and crashed the game on every launch. Long codes are now split.
+
+### 6. Skins and the EOS name
+- Classic, Midnight and Clear skins for every console, several imported skins, per-game choice and opacity.
+- Renamed from Delta to EOS. The application ID stayed the same to protect saves.
+
+### 7. Icon
+- The first design was rejected, and the current "E sun" replaced it.
+
+### 8. Collapsible controls
+- A tab hides the panel and gives its space to the picture, with separate arrangements for upright and sideways.
+- **Bug:** the tab sometimes did not appear, because a `GONE` view was changed during layout. Using `INVISIBLE` fixed it.
+
+### 9. DS launch failure and Share logs
+- **Problem:** a DS game stopped with "Invalid audio buffer size" on a real phone.
+- **Cause:** iteration 2 chose a buffer that was not a whole number of audio frames at the DS's unusual rate. The emulator's own size had hidden it.
+- **Fix:** round the size. Audio failures no longer stop a game.
+- Added log files and **Share logs**.
+
+### 10. DS one-screen mode
+- The request in iteration 8 had meant the DS's *second screen*, and had been read as the control panel. Both now exist.
+
+### 11. GitHub (12 Dec)
+- First commit and first release tag. Build tools, cores and APKs stay out of Git.
+
+### 12. Missing sound (12 Dec)
+- **Report:** no music on a real phone.
+- **Finding:** total silence could not be reproduced. Earlier tests had looked for errors and never for actual sound.
+- Small test programs that play a constant tone were written, and Android's mixer was measured.
+- **Found:** after each stutter, Android waited for the whole buffer to refill. One audio error silenced a game until it was reopened. Nothing told the player that sound was muted.
+- **Fixed** all three. Lost audio fell by about 90% on DS and NES in the test, and nearly to zero on Game Boy.
+- **Still open:** confirmation on the phone, and any sound test for N64.
+
+### 13. Button spacing (13 Dec, pull request 1)
+- Done in a separate session: more room between L, Pause, the tab and R; smaller, wider-spread face buttons on SNES and DS; Mic moved between the pad and Y.
+
+### 14. Retro skin (14 Dec)
+- A built-in skin in the style of a classic game pad that follows every layout. See [DESIGN.md](DESIGN.md#retro).
+- Combined with iteration 13, which had changed the same lines.
+
+### 15. Project context (14 Dec)
+- These documents, the scripts in `tools/testing`, and the `project-context` branch.
+
+## Lessons
+
+- Test what the player experiences: measure the sound, look at the screen.
+- A real phone finds what the emulator accepts.
+- Test data can mislead. A quiet test game looks like broken audio, and a saved per-game setting can hide a new default.
+- Ask when a request can be read two ways. "Second screen" was one.
+- Fetch before starting work, not only before pushing.
