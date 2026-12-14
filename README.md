@@ -24,7 +24,7 @@ On macOS or Linux, use `./gradlew :app:assembleDebug :app:lintDebug` with that J
 
 - Use **Import** for ROMs and ZIPs, **Search games** to filter by title, and the console buttons to browse one system.
 - Long-press a game to rename it, replace its cover, transfer an in-game save, or remove the ROM while keeping your saves.
-- The pause menu has unlimited save states with previews, names, locks and backups, one-file backup and restore for moving to a new install, a quick slot, automatic saves, a cheat list with CheatBase lookup, fast-forward from 1.5× to 8×, hold buttons, and controller remapping.
+- The pause menu has unlimited save states with previews, names, locks and backups, a quick slot, automatic saves, a cheat list with CheatBase lookup, fast-forward from 1.5× to 8×, hold buttons, and controller remapping.
 - You can save the current gameplay frame as a PNG from the pause menu or reopen recent games from Android launcher shortcuts.
 - Install compatible BIOS files and controller skins via **Settings → Files**. Pick between built-in and imported skins, per game or per console, from the pause menu. Standard phone and tablet layouts support PNG or PDF artwork and mapped controls. The built-in controls are used for unsupported layouts.
 - The physical-controller defaults follow Android controller events. Keyboard defaults include arrows, **Z/X** for **A/B**, **Enter** for **Start**, **F5** for quick save, **F8** for quick load, and **Tab** for fast-forward.
