@@ -1,8 +1,8 @@
 package org.delta.android;
 
-/** Colors for the controllers Delta draws itself. */
+/** Colors for the controllers EOS draws itself. */
 enum BuiltInSkin {
-    CLASSIC("Classic"), MIDNIGHT("Midnight"), CLEAR("Clear");
+    CLASSIC("Classic"), RETRO("Retro"), MIDNIGHT("Midnight"), CLEAR("Clear");
 
     final String title;
 
@@ -22,7 +22,13 @@ enum BuiltInSkin {
             0xff45414f, 0xffb9b5c6, 0xff45414f, 0xffd9d6e4);
     private static final Theme SEE_THROUGH = new Theme(0, 0, 0, 0, 0, 0xff55525f, 0xffffffff, 0xff55525f, 0xffffffff);
 
+    /** Retro's light frame, plates and trays, and the red lettering on its dark panel. */
+    static final int PLATE = 0xffdedbd4, LETTER = 0xfff25555;
+    private static final Theme RETRO_BODY = new Theme(0xffe6e3dc, 0xffc2beb6, 0xff1d1c20, 0, 0,
+            0xff2c2b30, 0xff8e8b97, 0xff2c2b30, LETTER);
+
     Theme theme(Console console) {
+        if (this == RETRO) return RETRO_BODY;
         if (this == MIDNIGHT) return DARK;
         if (this == CLEAR) return SEE_THROUGH;
         return switch (console) {
@@ -47,6 +53,8 @@ enum BuiltInSkin {
     int face(Console console, int id) {
         if (this == CLEAR) return 0xff55525f;
         if (id < 0) return 0xffc99a1e;
+        if (this == RETRO) return id == PlayerView.X || id == PlayerView.Y && console != Console.GENESIS
+                ? 0xff4b4952 : 0xffd3202b;
         return switch (console) {
             case NES -> 0xffc62f3a;
             case SNES -> switch (id) {
