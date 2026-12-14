@@ -82,7 +82,7 @@ final class SkinStore {
                 Logs.w("Could not read skin choice", error);
             }
         } else if (legacy().isFile()) return FILE + legacy().getName();
-        return BuiltInSkin.CLASSIC.id();
+        return (console == Console.NES ? BuiltInSkin.RETRO : BuiltInSkin.CLASSIC).id();
     }
 
     void choose(String id) throws IOException {

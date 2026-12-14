@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
@@ -70,7 +71,9 @@ final class EmulatorSession {
     private double owedSteps;
     private long lastBattery;
     private int sampleRate;
-    private long audioWritten;
+    private long audioWritten, audioReceived, audioLogged;
+    private double audioLevel;
+    private int audioPeak, audioReports, audioFailures;
     private AudioTrack audio;
     private AudioRecord microphone;
     private int microphoneRate;
@@ -418,39 +421,79 @@ final class EmulatorSession {
     private void acceptAudio(short[] samples, int length, int rate) {
         if (rate < 8000 || rate > 192000 || closed || !foreground || paused) return;
         try {
-            if (audio == null || sampleRate != rate) {
-                stopAudio();
-                int minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO,
-                        AudioFormat.ENCODING_PCM_16BIT);
-                if (minimum < 0) return;
-                audio = new AudioTrack.Builder()
-                        .setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                        .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate)
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
-                        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                        // Whole 4-byte stereo frames only: Android rejects any other size.
-                        .setBufferSizeInBytes((Math.max(minimum * 2, rate * 4 / 6) + 3) / 4 * 4).build();
-                sampleRate = rate;
-                Logs.i("Audio started at " + rate + " Hz, buffer " + audio.getBufferSizeInFrames() + " frames");
-                // Start with a cushion of silence so one late frame does not cause a dropout.
-                short[] cushion = new short[audioTarget(rate) * 2];
-                audioWritten = Math.max(0, audio.write(cushion, 0, cushion.length, AudioTrack.WRITE_NON_BLOCKING)) / 2;
-                audio.play();
-            }
-            // Nudge playback speed by at most 0.8% to keep the buffer level steady against the display clock.
-            long queued = audioWritten - (audio.getPlaybackHeadPosition() & 0xffffffffL);
+            if (audio == null || sampleRate != rate) startAudio(rate);
             int target = audioTarget(rate);
-            double error = Math.max(-1, Math.min(1, (queued - target) / (double) target));
-            audio.setPlaybackRate((int) Math.round(rate * (1 + .008 * error)));
-            audioWritten += Math.max(0, audio.write(samples, 0, length, AudioTrack.WRITE_NON_BLOCKING)) / 2;
+            long queued = audioWritten - (audio.getPlaybackHeadPosition() & 0xffffffffL);
+            audioLevel += (queued - audioLevel) * .08;
+            // Nudge playback speed by at most 0.8% to keep the buffer level steady against the display clock.
+            double error = Math.max(-1, Math.min(1, (audioLevel - target) / target));
+            double pace = 1 + .008 * error;
+            // A game running below full speed cannot fill the buffer. Slow the sound with it instead of cutting out.
+            if (error < -.5) pace += (error + .5) * .8;
+            audio.setPlaybackRate((int) Math.round(rate * pace));
+            int written = audio.write(samples, 0, length, AudioTrack.WRITE_NON_BLOCKING);
+            if (written < 0) throw new IllegalStateException("Audio write failed: " + written);
+            audioWritten += written / 2;
+            logAudio(samples, length, rate);
         } catch (RuntimeException unsupported) { // Play on without sound rather than stopping the game.
             Logs.w("Audio output failed", unsupported);
             stopAudio();
+            // Outputs can vanish briefly, for example when headphones disconnect, so try again a few times.
+            if (++audioFailures < 5) return;
             muted = true;
             tell("Audio output is unavailable.");
         }
+    }
+
+    private void startAudio(int rate) {
+        stopAudio();
+        int minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT);
+        if (minimum < 0) throw new IllegalStateException("No audio output at " + rate + " Hz: " + minimum);
+        audio = new AudioTrack.Builder()
+                .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
+                // Whole 4-byte stereo frames only: Android rejects any other size.
+                .setBufferSizeInBytes((Math.max(minimum * 2, rate * 4 / 6) + 3) / 4 * 4).build();
+        sampleRate = rate;
+        int target = audioTarget(rate);
+        // By default Android stays silent until the whole buffer is full, at the start and after every dropout.
+        if (Build.VERSION.SDK_INT >= 31) {
+            audio.setStartThresholdInFrames(Math.min(target, audio.getBufferSizeInFrames()));
+        }
+        Logs.i("Audio started at " + rate + " Hz, buffer " + audio.getBufferSizeInFrames() + " frames");
+        // Start with a cushion of silence so one late frame does not cause a dropout.
+        short[] cushion = new short[target * 2];
+        audioWritten = Math.max(0, audio.write(cushion, 0, cushion.length, AudioTrack.WRITE_NON_BLOCKING)) / 2;
+        audioLevel = audioWritten;
+        audioPeak = 0;
+        audioReceived = 0;
+        audioLogged = System.nanoTime();
+        audio.play();
+    }
+
+    /** Records whether the game makes sound and whether the phone plays it, so a shared log can explain silence. */
+    private void logAudio(short[] samples, int length, int rate) {
+        for (int i = 0; i < length; i += 8) audioPeak = Math.max(audioPeak, Math.abs((int) samples[i]));
+        audioReceived += length / 2;
+        long now = System.nanoTime();
+        double seconds = (now - audioLogged) / 1e9;
+        if (seconds < (audioReports < 3 ? 5 : 60)) return;
+        ++audioReports;
+        audioFailures = 0;
+        var manager = context.getSystemService(AudioManager.class);
+        var route = audio.getRoutedDevice();
+        Logs.i("Audio: game peak " + audioPeak + ", speed " + Math.round(100 * audioReceived / (rate * seconds))
+                + "%, dropouts " + audio.getUnderrunCount() + ", played " + audio.getPlaybackHeadPosition()
+                + ", media volume " + (manager == null ? "unknown" : manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                + "/" + manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+                + ", output type " + (route == null ? "none" : route.getType()));
+        audioPeak = 0;
+        audioReceived = 0;
+        audioLogged = now;
     }
 
     private static int audioTarget(int rate) { return rate / 14; }

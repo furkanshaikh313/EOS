@@ -7,6 +7,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.graphics.Paint;
 import android.graphics.Rect;
@@ -234,7 +235,17 @@ final class PlayerView extends View {
         return topOnly ? ratio * 2 : ratio;
     }
 
-    private BuiltInSkin look() { return collapsed ? BuiltInSkin.CLEAR : style; }
+    private BuiltInSkin look() { return collapsed && !retro() ? BuiltInSkin.CLEAR : style; }
+
+    private boolean retro() { return style == BuiltInSkin.RETRO; }
+
+    /** Retro on two-button consoles: level buttons on square plates, as on early game pads. */
+    private boolean squarePlates() {
+        return retro() && (console == Console.NES || console == Console.GBC || console == Console.GBA);
+    }
+
+    /** Whether the Retro body is on screen, so the buttons placed over it can match. */
+    boolean retroBody() { return showControls && !usingSkin() && retro() && !collapsed; }
 
     private boolean wide() { return getWidth() > getHeight() * 1.15f; }
 
@@ -399,14 +410,17 @@ final class PlayerView extends View {
             placeScreenButton(other[0], other[1]);
             menuPlacement.place(w - inset * 1.7f, inset, hasMenu, tab[0], tab[1], true);
         } else if (showControls && wide()) {
-            float x = inset * 1.7f, beside = x + Ui.dp(getContext(), 70); // 10dp between Pause and the tab.
+            // Keep clear of the Retro panel's edge.
+            float edge = retroBody() ? Ui.dp(getContext(), 7) : 0, y = inset + edge;
+            float x = inset * 1.7f + edge, beside = x + Ui.dp(getContext(), 70); // 10dp between Pause and the tab.
             // On the left panel's inner edge, or right beside Pause once the panels are gone.
             float tab = collapsed || style == BuiltInSkin.CLEAR ? beside
-                    : Math.max(beside, panelSide - Ui.dp(getContext(), 32));
-            menuPlacement.place(x, inset, false, tab, inset, true);
-            placeScreenButton(w - x, inset);
+                    : Math.max(beside, panelSide - Ui.dp(getContext(), 32) - edge);
+            menuPlacement.place(x, y, false, tab, y, true);
+            placeScreenButton(w - x, y);
         } else if (showControls) {
-            float y = panelTop + inset, mic = y, micX = w / 2, select = h;
+            float y = panelTop + inset + (retroBody() ? Ui.dp(getContext(), 4) : 0);
+            float mic = y, micX = w / 2, select = h;
             for (Control control : controls) {
                 if (control.id == L2) {
                     mic = control.bounds.bottom;
@@ -488,7 +502,7 @@ final class PlayerView extends View {
         boolean shallow = collapsed && !wide, sideways = collapsed && wide;
         float size = Math.min(Math.min(width * .34f, height * (shallow ? .22f : .27f)), Ui.dp(getContext(), 56));
         float pad = Math.min(width * .74f, height * (shallow ? .52f : sideways ? .54f : .59f));
-        float center = top + height * (sideways ? .56f : .49f); // Thumbs rest lower when held sideways.
+        float center = top + height * (sideways ? retro() ? .53f : .56f : .49f); // Thumbs rest lower when held sideways.
         boolean shoulders = console == Console.SNES || console == Console.N64 || console == Console.GBA || console == Console.DS;
         if (shoulders) {
             float r = console == Console.N64 && sideways ? right + size * .36f : right; // Leaves room for Z.
@@ -534,12 +548,15 @@ final class PlayerView extends View {
                 add(Y, "A", right - size * .9f, center + size * .38f, size * .85f, size * .85f, true);
                 add(B, "B", right, center, size * .85f, size * .85f, true);
                 add(A, "C", right + size * .9f, center - size * .38f, size * .85f, size * .85f, true);
+            } else if (squarePlates()) {
+                add(B, "B", right - size * .66f, center - size * .1f, size, size, true);
+                add(A, "A", right + size * .66f, center - size * .1f, size, size, true);
             } else {
                 add(B, "B", right - size * .60f, center + size * .34f, size, size, true);
                 add(A, "A", right + size * .60f, center - size * .15f, size, size, true);
             }
         }
-        float bottom = top + height * .87f;
+        float bottom = top + height * (retro() && !wide ? .85f : .87f);
         float centerX = (left + right) / 2;
         if (console == Console.DS) {
             float micX = centerX, micWidth = size * 1.05f;
@@ -590,15 +607,16 @@ final class PlayerView extends View {
         drawDeck(canvas);
         canvas.restore();
         EmulatorSession.Input touched = touchInput();
-        boolean layer = look() == BuiltInSkin.CLEAR;
+        boolean layer = collapsed || look() == BuiltInSkin.CLEAR;
         if (layer) canvas.saveLayerAlpha(0, 0, getWidth(), getHeight(), Math.round(255 * opacity));
+        if (retro()) drawTrays(canvas);
         for (Control control : controls) drawControl(canvas, control, touched);
         if (layer) canvas.restore();
     }
 
     /** The controller body behind the built-in controls, with wells under the main button groups. */
     private void drawDeck(Canvas canvas) {
-        if (!showControls || theme.deckTop() == 0) return;
+        if (!showControls || collapsed || theme.deckTop() == 0) return;
         float w = getWidth(), h = getHeight(), radius = Ui.dp(getContext(), 22);
         paint.setColor(Color.WHITE);
         if (w > h * 1.15f) {
@@ -606,6 +624,11 @@ final class PlayerView extends View {
             canvas.drawRoundRect(-radius, 0, display.left, h, radius, radius, paint);
             canvas.drawRoundRect(display.right, 0, w + radius, h, radius, radius, paint);
             paint.setShader(null);
+            if (retro()) {
+                float inset = Ui.dp(getContext(), 8), round = radius * .6f;
+                drawPanel(canvas, new RectF(inset, inset, display.left - inset, h - inset), round);
+                drawPanel(canvas, new RectF(display.right + inset, inset, w - inset, h - inset), round);
+            }
         } else {
             float top = display.bottom;
             paint.setShader(new LinearGradient(0, top, 0, h, theme.deckTop(), theme.deckBottom(), Shader.TileMode.CLAMP));
@@ -613,12 +636,101 @@ final class PlayerView extends View {
             paint.setShader(null);
             if (theme.panel() != 0) {
                 float inset = Ui.dp(getContext(), 10);
-                paint.setColor(theme.panel());
-                canvas.drawRoundRect(inset, top + inset, w - inset, h - inset, radius * .7f, radius * .7f, paint);
+                if (retro()) {
+                    drawPanel(canvas, new RectF(inset, top + inset, w - inset, h - inset), radius * .7f);
+                    drawRidges(canvas, w, top, h);
+                } else {
+                    paint.setColor(theme.panel());
+                    canvas.drawRoundRect(inset, top + inset, w - inset, h - inset, radius * .7f, radius * .7f, paint);
+                }
             }
             if (style == BuiltInSkin.CLASSIC && console == Console.GBC) drawSpeaker(canvas, w, h);
         }
         if (theme.well() != 0) drawWells(canvas);
+    }
+
+    /** Retro's recessed dark panel: a shaded upper lip and a light lower edge. */
+    private void drawPanel(Canvas canvas, RectF rect, float radius) {
+        float line = Ui.dp(getContext(), 2);
+        paint.setColor(0x66000000);
+        canvas.drawRoundRect(rect.left - line, rect.top - line, rect.right + line, rect.bottom, radius, radius, paint);
+        paint.setColor(0x99ffffff);
+        canvas.drawRoundRect(rect.left, rect.top + line, rect.right, rect.bottom + line, radius, radius, paint);
+        paint.setColor(theme.panel());
+        canvas.drawRoundRect(rect, radius, radius, paint);
+    }
+
+    /** Raised bars down the middle of the Retro panel, and the name where no shoulder button sits. */
+    private void drawRidges(Canvas canvas, float w, float top, float h) {
+        if (console == Console.DS || console == Console.N64) return; // Their buttons need the middle.
+        float first = top + Ui.dp(getContext(), 54), last = h, gap = Ui.dp(getContext(), 7);
+        float left = 0, right = w;
+        for (Control control : controls) {
+            if (control.id == DIRECTION) left = control.bounds.right + gap * 1.6f;
+            else if (control.round) right = Math.min(right, control.bounds.left - gap * 1.8f);
+            else if (control.id == START) last = control.bounds.top - gap * 2;
+        }
+        float bar = (last - first - gap * 3) / 4;
+        if (bar > gap && right - left > gap * 3) {
+            for (int i = 0; i < 4; ++i) {
+                float y = first + i * (bar + gap);
+                paint.setColor(0xff38363d);
+                canvas.drawRoundRect(left, y, right, y + bar, gap * .6f, gap * .6f, paint);
+            }
+        }
+        if (console == Console.NES || console == Console.GBC || console == Console.GENESIS) {
+            paint.setLetterSpacing(.25f);
+            label(canvas, "EOS", w * .23f, top + Ui.dp(getContext(), 31), Ui.dp(getContext(), 17), BuiltInSkin.PLATE);
+            paint.setLetterSpacing(0);
+        }
+    }
+
+    /** Light plates under Retro's buttons and a shared tray under Start and Select. */
+    private void drawTrays(Canvas canvas) {
+        RectF tray = new RectF();
+        float edge = Ui.dp(getContext(), 5);
+        for (Control control : controls) {
+            RectF box = new RectF(control.bounds);
+            if (control.id == START || control.id == SELECT) {
+                box.inset(-edge, -edge);
+                // Side by side they share one tray; held sideways they are on opposite panels.
+                if (!wide()) tray.union(box);
+                else drawPlate(canvas, box, edge * 1.6f);
+            } else if (control.round && control.id >= 0) {
+                boolean square = squarePlates();
+                box.inset(-box.width() * (square ? .09f : .03f), -box.height() * (square ? .09f : .03f));
+                drawPlate(canvas, box, square ? box.width() * .16f : box.width() / 2);
+            }
+        }
+        if (!tray.isEmpty()) drawPlate(canvas, tray, edge * 1.6f);
+    }
+
+    private void drawPlate(Canvas canvas, RectF box, float radius) {
+        float lift = Ui.dp(getContext(), 2);
+        paint.setColor(0x80000000);
+        canvas.drawRoundRect(box.left, box.top + lift, box.right, box.bottom + lift, radius, radius, paint);
+        paint.setColor(Color.WHITE);
+        paint.setShader(new LinearGradient(0, box.top, 0, box.bottom, 0xfff3f1ec, 0xffc6c2ba, Shader.TileMode.CLAMP));
+        canvas.drawRoundRect(box, radius, radius, paint);
+        paint.setShader(null);
+    }
+
+    /** A dished button set in a dark ring. */
+    private void drawDished(Canvas canvas, RectF box, int color, boolean pressed) {
+        float x = box.centerX(), y = box.centerY(), radius = box.width() * .46f;
+        paint.setColor(0xff141316);
+        canvas.drawCircle(x, y, radius, paint);
+        radius *= pressed ? .9f : .94f;
+        paint.setColor(Color.WHITE);
+        paint.setShader(new RadialGradient(x, y + radius * .45f, radius * 1.5f,
+                shade(color, pressed ? .95f : 1.3f), shade(color, pressed ? .5f : .68f), Shader.TileMode.CLAMP));
+        canvas.drawCircle(x, y, radius, paint);
+        paint.setShader(null);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(Ui.dp(getContext(), 1));
+        paint.setColor(pressed ? 0x22ffffff : 0x55ffffff);
+        canvas.drawCircle(x, y, radius - Ui.dp(getContext(), 1), paint);
+        paint.setStyle(Paint.Style.FILL);
     }
 
     private void drawWells(Canvas canvas) {
@@ -669,11 +781,20 @@ final class PlayerView extends View {
             return;
         }
         int color = control.round ? look().face(console, control.id) : theme.key();
+        if (retro() && control.round && control.id >= 0) {
+            RectF box = control.bounds;
+            drawDished(canvas, box, color, pressed);
+            boolean below = squarePlates() && !collapsed;
+            label(canvas, control.label, box.centerX(), below ? box.bottom + box.height() * .33f : box.centerY(),
+                    box.height() * (below ? .34f : .4f), below ? BuiltInSkin.LETTER : Color.WHITE);
+            return;
+        }
         RectF rect = new RectF(control.bounds);
         if (pressed) rect.inset(rect.width() * .035f, rect.height() * .035f);
         drawKey(canvas, rect, control.round, color, pressed);
         boolean small = !control.round || control.id < 0;
-        int ink = control.round ? look().faceInk(console) : theme.keyInk();
+        int ink = control.round ? look().faceInk(console)
+                : retro() && collapsed ? Color.WHITE : theme.keyInk(); // Red is hard to read when see-through.
         label(canvas, control.label, rect.centerX(), rect.centerY(), rect.height() * (small ? .38f : .42f),
                 ink);
     }
@@ -715,6 +836,14 @@ final class PlayerView extends View {
         paint.setColor(0x66000000);
         canvas.drawPath(shape, paint);
         canvas.restore();
+        if (retro()) { // A light rim around the pad.
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            paint.setStrokeWidth(Ui.dp(getContext(), 8));
+            paint.setColor(BuiltInSkin.PLATE);
+            canvas.drawPath(shape, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
         paint.setColor(Color.WHITE);
         paint.setShader(new LinearGradient(0, rect.top, 0, rect.bottom, shade(theme.pad(), 1.2f), shade(theme.pad(), .8f), Shader.TileMode.CLAMP));
         canvas.drawPath(shape, paint);

@@ -1,0 +1,69 @@
+# Testing
+
+There are no automated unit tests. Checks run on an Android emulator or phone, with small free test programs. No commercial games were used in emulator tests.
+
+## Checklist for layout changes
+
+For each of the seven consoles:
+
+- [ ] Upright, panel open
+- [ ] Upright, collapsed
+- [ ] Sideways, panel open
+- [ ] Sideways, collapsed
+- [ ] DS: one screen, in each of the above
+- [ ] Rotate while playing
+- [ ] Nothing overlaps; every button responds
+
+`tools/testing/skin_sheet.py` takes the 28 main screenshots and joins them into four sheets. It needs a debug build on a **test device**, with at least one game per console. It changes that device's skin, speed and collapse choices, so do not use a phone you play on.
+
+```powershell
+python tools/testing/skin_sheet.py --skin retro --out sheets
+```
+
+## Checklist for sound changes
+
+```powershell
+python tools/testing/tone_games.py tones
+```
+
+This writes tiny programs for NES, SNES, GBA, DS and Genesis that play a constant tone. Import them, start one, and look for these log lines:
+
+```
+Audio started at 32728 Hz, buffer 5960 frames
+Audio: game peak 16785, speed 99%, dropouts 2, played 163400, media volume 5/15, output type 2
+```
+
+| Value | Meaning |
+| --- | --- |
+| `game peak` 0 | The game itself is silent |
+| `speed` well under 100% | The device cannot keep up |
+| `dropouts` climbing | Sound is being interrupted |
+| `media volume` 0 | The phone is turned down |
+
+`adb shell dumpsys media.audio_flinger` shows the mixer's signal level. Also check sound after pausing, leaving and returning, fast forward and restarting.
+
+## Verified on the emulator
+
+| Area | Result |
+| --- | --- |
+| All seven systems open | Yes |
+| Save states, backups, undo | Yes, on N64 |
+| N64 restart | Four times in a row, in-game save unchanged |
+| Cheats on and off, kept after reopening | Yes, on SNES |
+| Fast forward | SNES reached 7.6× at the 8× setting; N64 about 1.5× at most |
+| Skins, opacity, per-game choice | Yes |
+| Collapse, both orientations, remembered | Yes, all seven |
+| DS one-screen mode | Yes |
+| Share logs | Report created and share sheet opened |
+| Sound | Measured on NES, SNES, Game Boy, GBA, DS and Genesis |
+| Retro skin | All seven consoles in all four layouts, DS one-screen mode, and a button press |
+
+## Not verified
+
+- N64 sound
+- The sound fix on a real phone
+- DS touch while the panel is collapsed
+- Tablets, Chromebooks, and a range of real phones
+- CheatBase results for a recognised commercial game, and cheats on consoles other than SNES
+- The one-color themed icon
+- Real physical controllers

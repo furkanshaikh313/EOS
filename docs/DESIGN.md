@@ -1,0 +1,65 @@
+# Design
+
+## Principles
+
+1. **The game comes first.** Give spare space to the picture.
+2. **Controls look like objects:** top-lit, with a soft shadow and a visible press.
+3. **Drawn in code.** Built-in skins contain no images, so they fit any screen and every layout.
+4. **Nothing overlaps.** Neighbouring buttons need a visible gap.
+5. **Remember choices** at the level where they make sense.
+
+The app uses a dark purple base with soft text. Each console has its own accent color, defined in `Console`.
+
+## Layouts
+
+| | Panel open | Panel collapsed |
+| --- | --- | --- |
+| **Upright** | Picture above a full-width controller | Picture centered where possible, with see-through buttons below |
+| **Sideways** | A panel on each side | Full-height picture, with see-through buttons at the sides |
+
+- The tab beside Pause collapses the panel: ▼/▲ upright, ◀/▶ sideways. It is remembered per console *and* per orientation.
+- Sideways and collapsed, the pad and buttons sit lower, nearer the thumbs. On N64 the stick goes above the D-pad, and Z moves beside R.
+- **DS one-screen mode** hides the bottom screen and enlarges the top one. It is remembered per game, because some games need touch. The biggest picture is sideways, one screen, panel collapsed.
+- On the test phone, sideways, collapsing gave SNES about twice the picture area. On DS, one screen alone gave about twice, and about four times with the panel collapsed too.
+
+### Spacing
+
+- Pause (76 dp) and the tab (44 dp) sit 10 dp apart as a centered pair upright, and L and R keep 12 dp clear of them.
+- On SNES and DS the four face buttons are 8% smaller than the standard button and spread wider, so they neither touch nor reach R.
+- Upright, Mic sits midway between the D-pad and Y, with the screens button below it.
+
+## Skins
+
+| Skin | Look |
+| --- | --- |
+| **Classic** | Colored after each console. Default, except on NES |
+| **Retro** | Light frame, dark recessed panel with ridges, red dished buttons on light plates, red lettering. Default on NES |
+| **Midnight** | Dark body with colored buttons |
+| **Clear** | See-through buttons with adjustable opacity |
+| **Imported** | `.deltaskin` files, several per console |
+
+Players choose for one game or for all games on that console.
+
+### Retro
+
+![The Retro skin upright on NES and SNES, sideways on NES, and collapsed on SNES](images/retro-skin.png)
+
+It began with a request: the look of an imported NES skin, but following EOS's newer layouts. An imported skin is one fixed picture, so it cannot collapse, spread to the sides or make room for one-screen mode. Retro is original drawing code in that general style.
+
+- NES, Game Boy and GBA have level buttons on square plates with the letters underneath. Other consoles keep their own arrangement, with round plates and letters on the buttons.
+- Start and Select share a light tray upright, and have one each sideways.
+- Pause, the collapse tab and the screens button become light plates while the body is visible.
+- When collapsed, the buttons keep the Retro look but are see-through. Small lettering turns white, because dim red was hard to read.
+- The name "EOS" appears on the upright panel on consoles without shoulder buttons.
+
+### Imported skins
+
+Skins use Delta's format: a ZIP with `info.json` and PNG or PDF artwork, for phones or tablets. Each is made for one console. If a skin has its own menu button, EOS hides Pause. The collapse tab goes where it does not cover the skin's buttons.
+
+## Icon
+
+A sun with the shape of an **E** cut from it and a round button as the dot, on deep purple. An earlier version, a sunrise with D-pad arrows, was rejected and redrawn. A one-color version exists for themed icons.
+
+## Wording
+
+Short and plain. Say what happened and what to do, for example: *Sound is off. Turn off "Mute audio" in Settings.*

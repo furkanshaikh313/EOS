@@ -66,7 +66,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     private InputManager inputManager;
     private SensorManager motionSensors;
     private Dialog dialog;
-    private boolean ready, inMenu, fast, showControls = true, collapsed, tabAllowed;
+    private boolean retroOverlay, ready, inMenu, fast, showControls = true, collapsed, tabAllowed;
     private int physicalButtons, dpad, x, y, cx, cy;
     private int gyro, tiltX, tiltY;
     private int controllerId = -1, remapping = -1;
@@ -337,6 +337,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
             // INVISIBLE rather than GONE: this can run mid-layout, when a GONE view would stay unmeasured.
             // Hide it when the skin draws its own, so it cannot steal touches from the game.
             menu.setVisibility(skinHasMenu ? View.INVISIBLE : View.VISIBLE);
+            matchOverlay(screen.retroBody());
         });
         if (game.console() == Console.DS) {
             screens = Ui.button(this, "", false);
@@ -363,6 +364,17 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         Ui.attach(this, area, 0, 0);
     }
 
+    /** Gives the app's own buttons the Retro plates while that body is behind them. */
+    private void matchOverlay(boolean retro) {
+        if (retroOverlay == retro) return;
+        retroOverlay = retro;
+        for (Button button : new Button[]{menu, tab, screens}) {
+            if (button == null) continue;
+            button.setBackground(Ui.clickable(this, retro ? BuiltInSkin.PLATE : 0x99383444, retro ? 8 : 18));
+            button.setTextColor(retro ? 0xff26252a : Ui.INK);
+        }
+    }
+
     @Override public void frame(int[] pixels, int width, int height, float aspect) {
         screen.accept(pixels, width, height, aspect);
     }
@@ -373,6 +385,18 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         menu.setText("Pause");
         tab.setVisibility(tabAllowed ? View.VISIBLE : View.INVISIBLE);
         if (screens != null) screens.setVisibility(View.VISIBLE);
+        explainSilence();
+    }
+
+    private void explainSilence() {
+        var audio = getSystemService(android.media.AudioManager.class);
+        if (getIntent().getBooleanExtra("mute", false)) {
+            Logs.i("Audio is muted in Settings");
+            message("Sound is off. Turn off \u201cMute audio\u201d in Settings.");
+        } else if (audio != null && audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) == 0) {
+            Logs.i("Media volume is zero");
+            message("Your phone\u2019s media volume is at zero.");
+        }
     }
 
     @Override public void failure(String message) {
