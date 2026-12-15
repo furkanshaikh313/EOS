@@ -38,7 +38,14 @@ final class NuzlockeRun {
 
     NuzlockeRun(SharedPreferences store) {
         this.store = store;
+        reload();
+    }
+
+    /** Reads the run again, after another page may have changed it. */
+    void reload() {
         on = store != null && store.getBoolean(ON, false);
+        encounters.clear();
+        fallen.clear();
         load();
     }
 

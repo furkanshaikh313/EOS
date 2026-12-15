@@ -14,7 +14,7 @@
 - Touch controls, physical controllers and keyboards, with button remapping
 - Hold buttons, touch feedback, GBA motion controls
 - DS touch screen, simulated or real microphone, one-screen mode, and a touch panel beside the big top screen
-- Fast forward at 1.5×, 2×, 3×, 4× or 8×, remembered per console
+- Fast forward at 1.5×, 2×, 3×, 4× or 8×, remembered per console, with an **FF** button on the controller (not on N64 or imported skins)
 - Screenshots, optional video smoothing
 
 **Saves**
@@ -33,14 +33,16 @@
 
 **Game info**
 - In the monster-collecting series on Game Boy and Color (generations 1 and 2), GBA (generation 3, and hacks that keep its layout) and DS (generations 4 and 5): a companion read live from the game
-- Upright, it docks between the game and the controller and refreshes about once a second as you play; the **EOS** button (in place of Mic on DS) hides or shows it. Sideways, with an imported skin, or from Game info in the pause menu, it fills the screen while the game is paused
+- Upright, it docks between the game and the controller and refreshes about once a second as you play; the **EOS** button (in place of Mic on DS) hides or shows it. On DS it stands in for the bottom screen: the button reads **Game** while it is open, and the real bottom screen comes back by itself for a battle and gives way again afterwards. Sideways, with an imported skin, or from Game info in the pause menu, it fills the screen while the game is paused
 - A header with where you are, your money and play time, and tabs:
   - Home: the team, the region map and the trainer card at a glance
   - Party: each member's icon from your own cartridge, name, level, gender, status and an HP bar that turns yellow then red; tap one for its types and moves, with the PP left out of each move's most (PP Ups counted)
   - Dex: seen and caught counts and a list by national or regional number, filtered to caught, seen or missing
-  - Map: the game's own region map with your icon on your area (FireRed and LeafGreen, Platinum; Emerald, Ruby and Sapphire written, untested), and your name, badges in the game's own art, money and play time
+  - Map: the game's own region map with your icon on your area (every supported game except Black, White and their sequels; only FireRed and Platinum are tested), and your name, badges in the game's own art, money and play time
   - Bag: each pocket and its items with counts
-  - Boxes: every PC box, with icons; tap one for its details
+  - Boxes (under More): every PC box, with icons; tap one for its details
+  - Guide (under More): the gym leaders and the league with their teams, ticked as you beat them
+  - Nuzlocke (under More): a challenge run that notes the first wild encounter in each area, whether you caught it, and who fainted; tap an entry to correct it
   - Battle: appears during a battle, with the foe's level, types, status, HP and moves
 
 **Problems**

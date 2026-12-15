@@ -128,6 +128,14 @@ final class Gen4Reader extends GameInfo {
             BM_NAME = 0x36, BM_HP = 0x4C, BM_MAX_HP = 0x50, BM_PERSONALITY = 0x68, BM_STATUS = 0x6C, BM_OT = 0x74,
             BM_GENDER = 0x7E;
     private static final long RESCAN_NANOS = 3_000_000_000L;
+    private static final long CLOCK_NANOS = 3_000_000_000L;
+    /** The play time last read, when to look for a block with a running clock, and every block's clock at the last look. */
+    private long lastClock = -1, clockWait = CLOCK_NANOS, nextLook;
+    private Map<Long, Long> lastClocks = Map.of();
+    private Team lastTeam;
+    /** Each party member as last read whole, by personality. */
+    private final Map<Long, Member> known = new HashMap<>();
+    private long lastRead;
 
     private final File rom;
     private final Layout layout;
@@ -152,6 +160,9 @@ final class Gen4Reader extends GameInfo {
     /** The battle code's load address and its first bytes: there only while a battle runs. */
     private long battleCodeAt = -1;
     private byte[] battleCode;
+    /** Where the game lists its loaded code overlays, once found; and how many overlays the cartridge has. */
+    private long overlayList = -1;
+    private int overlays;
     private final Map<Integer, Icon> iconCache = new HashMap<>();
     /** The personality of each party member, from the last read: the battle's first battler is one of them. */
     private long[] partyKeys = new long[0];
@@ -184,29 +195,68 @@ final class Gen4Reader extends GameInfo {
         load();
         if (party >= 0) {
             Team team = read(memory, party);
-            if (team != null) return team;
-            party = -1;
+            long now = System.nanoTime();
+            if (team != null) {
+                lastTeam = team;
+                lastRead = now;
+                if (!stopped(memory)) return team;
+            } else if (lastTeam != null && now - lastRead < CLOCK_NANOS) {
+                return lastTeam; // The game is working on the records, as at the end of a battle.
+            } else party = -1;
         }
-        // Not found yet, or it moved: look through main RAM, a megabyte at a time with some overlap. A battle
-        // keeps copies of the party too; the one inside the general block (with the dex marker) wins.
-        long fallback = -1;
+        // Not found yet, it moved, or its clock stands still: look through main RAM, a megabyte at a time with some
+        // overlap. A battle keeps copies of the party, and the game leaves behind the whole block it loaded from
+        // the save. Only the block in use has a running clock; until that shows, the longest play time wins.
+        Map<Long, Long> clocks = new HashMap<>();
+        long fallback = -1, best = -1;
         for (long at = RAM; at < RAM + RAM_SIZE; at += CHUNK - 8) {
             int size = (int) Math.min(CHUNK, RAM + RAM_SIZE - at);
             byte[] ram = memory.read(at, size);
             if (ram == null) return unreadable();
             for (int i = 0; i + 8 <= size; i += 4) {
                 if (u32(ram, i) != PARTY_SIZE || u32(ram, i + 4) > PARTY_SIZE) continue;
-                if (read(memory, at + i) == null) continue;
-                if (block(memory, at + i) >= 0) {
-                    party = at + i;
-                    return read(memory, party);
+                long clock = clock(memory, at + i);
+                if (read(memory, at + i) == null && clock < 0) continue; // The dex marker is proof enough.
+                if (clock < 0) {
+                    if (fallback < 0) fallback = at + i;
+                    continue;
                 }
-                if (fallback < 0) fallback = at + i;
+                clocks.put(at + i, clock);
+                if (best < 0 || clock > clocks.get(best)) best = at + i;
             }
         }
-        if (fallback < 0) return unreadable();
-        party = fallback;
-        return read(memory, party);
+        long running = -1;
+        for (Map.Entry<Long, Long> found : clocks.entrySet()) {
+            Long before = lastClocks.get(found.getKey());
+            if (before != null && !before.equals(found.getValue())) running = found.getKey();
+        }
+        lastClocks = clocks;
+        if (running >= 0) party = running;
+        else if (party < 0 || best >= 0 && clocks.get(best) > clock(memory, party)) party = best >= 0 ? best : fallback;
+        Team team = party < 0 ? null : read(memory, party);
+        return team != null ? team : unreadable();
+    }
+
+    /** Whether the play time of the block being read has stood still for a while, checked less and less often. */
+    private boolean stopped(Memory memory) {
+        long now = System.nanoTime(), clock = clock(memory, party);
+        if (clock >= 0 && clock != lastClock) {
+            lastClock = clock;
+            clockWait = CLOCK_NANOS;
+            nextLook = now + clockWait;
+            return false;
+        }
+        if (now < nextLook) return false;
+        clockWait = Math.min(clockWait * 2, 20 * CLOCK_NANOS);
+        nextLook = now + clockWait;
+        return true;
+    }
+
+    /** The play time, in seconds, of the general block holding the party at [at], or -1 when there is none. */
+    private long clock(Memory memory, long at) {
+        long block = block(memory, at);
+        byte[] time = block < 0 ? null : memory.read(block + layout.trainer + 0x22, 4);
+        return time == null ? -1 : u16(time, 0) * 3600L + (time[2] & 0xFF) * 60 + (time[3] & 0xFF);
     }
 
     /** The general block holding the party at [at], or -1 when the dex marker is not where it belongs. */
@@ -475,7 +525,8 @@ final class Gen4Reader extends GameInfo {
     }
 
     /**
-     * The opposing side while a battle runs. The battle code is loaded only then, so that comes first; the
+     * The opposing side while a battle runs. The battle code is loaded only then, so that comes first, though
+     * it can stay behind in memory afterwards: the game's list of loaded overlays says whether it is in use. The
      * battle's records of the four battlers (pret's BattleMon) are then found by the first, which is always
      * one of the player's party, and kept while they stay valid. Wild ones carry the player's own ID.
      */
@@ -483,12 +534,15 @@ final class Gen4Reader extends GameInfo {
         if (party < 0 || battleCode == null || partyKeys.length == 0) return null;
         byte[] code = memory.read(battleCodeAt, battleCode.length);
         if (code == null || !java.util.Arrays.equals(code, battleCode)) return null;
-        Battle found = battlers >= 0 ? battleAt(memory, battlers, battlerSize) : null;
+        if (overlayList >= 0 && !battleLoaded(memory.read(overlayList, OVERLAY_LIST), 0)) return null;
+        Battle found = overlayList >= 0 && battlers >= 0 ? battleAt(memory, battlers, battlerSize) : null;
         if (found != null) return found;
         long now = System.nanoTime();
         if (lastScan != 0 && now - lastScan < RESCAN_NANOS) return null;
         lastScan = now;
         battlers = -1;
+        if (overlayList < 0) overlayList = findOverlayList(memory);
+        if (overlayList < 0) return null;
         for (long at = RAM; at < RAM + RAM_SIZE; at += CHUNK - 8) {
             int size = (int) Math.min(CHUNK, RAM + RAM_SIZE - at);
             byte[] ram = memory.read(at, size);
@@ -508,6 +562,32 @@ final class Gen4Reader extends GameInfo {
             }
         }
         return null;
+    }
+
+    // Every game here keeps the same list (pret's poke_overlay.c and game_overlay.c): three regions of eight
+    // entries, each an overlay's number and whether it is loaded now. Unloading clears only the second.
+    private static final int OVERLAY_SLOTS = 8, OVERLAY_LIST = 3 * OVERLAY_SLOTS * 8;
+
+    /** The list's address, found while a battle runs: it is the only such list with the battle code loaded. */
+    private long findOverlayList(Memory memory) {
+        for (long at = RAM; at < battleCodeAt; at += CHUNK - OVERLAY_LIST) {
+            byte[] ram = memory.read(at, (int) Math.min(CHUNK, RAM + RAM_SIZE - at));
+            if (ram == null) return -1;
+            for (int i = 0; i + OVERLAY_LIST <= ram.length; i += 4) if (battleLoaded(ram, i)) return at + i;
+        }
+        return -1;
+    }
+
+    /** Whether [data] holds the list of loaded overlays at [off], with the battle code among those in main RAM. */
+    private boolean battleLoaded(byte[] data, int off) {
+        if (data == null) return false;
+        boolean battle = false;
+        for (int slot = 0; slot < 3 * OVERLAY_SLOTS; ++slot) {
+            long id = u32(data, off + 8 * slot), loaded = u32(data, off + 8 * slot + 4);
+            if (id >= overlays || loaded > 1) return false;
+            battle |= slot < OVERLAY_SLOTS && loaded == 1 && id == layout.battleOverlay;
+        }
+        return battle;
     }
 
     private boolean isPartyKey(long personality) {
@@ -577,9 +657,12 @@ final class Gen4Reader extends GameInfo {
         long[] keys = new long[size];
         for (int i = 0; i < size; ++i) {
             Member member = decode(raw, i * MON_SIZE);
+            keys[i] = u32(raw, i * MON_SIZE);
+            // Out in the field the game decrypts and encrypts records all the time, so one is often caught halfway.
+            if (member == null) member = known.get(keys[i]);
+            else known.put(keys[i], member);
             if (member == null) return null;
             members.add(member);
-            keys[i] = u32(raw, i * MON_SIZE);
         }
         partyKeys = keys;
         return new Team(members, null);
@@ -772,6 +855,7 @@ final class Gen4Reader extends GameInfo {
     private void loadBattleCode(Cartridge cart) throws IOException {
         long table = u32(cart.header, 0x50);
         int entries = (int) (u32(cart.header, 0x54) / 32);
+        overlays = entries;
         for (int i = 0; i < entries; ++i) {
             byte[] entry = cart.bytes(table + 32L * i, 32);
             if (u32(entry, 0) != layout.battleOverlay) continue;

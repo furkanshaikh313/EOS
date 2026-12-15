@@ -605,7 +605,8 @@ final class PlayerView extends View {
                 if ((h + tall) / 2 > h - area) display.bottom = h - area;
             } else display.bottom = h - area - margin;
             panelTop = h - area;
-            if (dock.isEmpty() && (collapsed || console != Console.DS)) placeControls(w * .23f, w * .77f, h - area, w * .42f, area, false);
+            boolean rows = !dock.isEmpty() || !collapsed && (console == Console.DS || console == Console.GBA);
+            if (!rows) placeControls(w * .23f, w * .77f, h - area, w * .42f, area, false);
             else placeRows(w * .23f, w * .77f, h - area, area);
         }
     }
@@ -690,6 +691,9 @@ final class PlayerView extends View {
         float bottom = top + height * (retro() && !wide ? .85f : .87f);
         float centerX = (left + right) / 2;
         boolean team = teamRequested != null && console != Console.N64 && console != Console.GENESIS;
+        // Sideways, the bottom keys come in matching pairs: Select and EOS or Mic on the left, FF and Start on the right.
+        boolean fastKey = fastRequested != null && console != Console.N64;
+        float longKey = size * .66f, shortKey = size * .84f;
         if (console == Console.DS || team) {
             float micX = centerX, micWidth = size * 1.05f;
             if (!wide) {
@@ -703,10 +707,12 @@ final class PlayerView extends View {
                 micWidth = Math.max(size * .7f, Math.min(micWidth, to - from - gap * 2));
             }
             // In games EOS can read, the team is one tap away; other DS games keep their microphone.
-            add(team ? TEAM : L2, team ? "EOS" : "Mic", wide ? left + size * .78f : micX,
+            add(team ? TEAM : L2, team ? "EOS" : "Mic", wide ? left + shortKey : micX,
                     wide ? bottom : center + size * .04f, micWidth, size * .6f, false);
         }
-        if (!wide && fastRequested != null && console != Console.N64) {
+        if (wide && fastKey) {
+            add(FAST, "FF", right - shortKey, bottom, size * 1.05f, size * .6f, false);
+        } else if (fastKey) {
             // Upright, between the D-pad and the face buttons, above EOS or Mic and clear of Pause.
             float faces = right - size * 1.24f;
             for (Control control : controls) {
@@ -717,10 +723,10 @@ final class PlayerView extends View {
             add(FAST, "FF", (from + faces) / 2, center - size * .85f, key, size * .42f, false);
         }
         if (console == Console.N64 || console == Console.GENESIS) {
-            add(START, "Start", wide ? right : centerX, bottom, size * 1.32f, size * .64f, false);
+            add(START, "Start", wide ? right + (fastKey ? longKey : 0) : centerX, bottom, size * 1.32f, size * .64f, false);
         } else {
-            add(SELECT, "Select", wide ? left - (console == Console.DS || team ? size * .58f : 0) : centerX - size * .82f, bottom, size * 1.42f, size * .64f, false);
-            add(START, "Start", wide ? right : centerX + size * .82f, bottom, size * 1.42f, size * .64f, false);
+            add(SELECT, "Select", wide ? left - (console == Console.DS || team ? longKey : 0) : centerX - size * .82f, bottom, size * 1.42f, size * .64f, false);
+            add(START, "Start", wide ? right + (fastKey ? longKey : 0) : centerX + size * .82f, bottom, size * 1.42f, size * .64f, false);
         }
     }
 

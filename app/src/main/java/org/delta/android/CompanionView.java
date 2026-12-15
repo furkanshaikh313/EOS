@@ -154,6 +154,15 @@ final class CompanionView extends LinearLayout {
         };
     }
 
+    /** Whether a challenge run is on, which needs every battle seen even while this is hidden. */
+    boolean tracking() { return run.on(); }
+
+    /** Notes fresh details for the challenge run without drawing anything. */
+    void note(GameInfo.Team fresh) { run.see(fresh); }
+
+    /** Takes over changes made to the challenge run on another page. */
+    void reloadRun() { run.reload(); }
+
     /** Shows fresh details; does nothing when nothing on screen would change. */
     void update(GameInfo.Team fresh) {
         run.see(fresh);

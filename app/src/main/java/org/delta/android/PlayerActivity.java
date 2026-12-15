@@ -427,10 +427,16 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     private void refreshCompanion() {
         if (companion == null || session == null || !ready || inMenu) return;
         if (steppedAside) {
-            session.team(info, java.util.EnumSet.noneOf(GameInfo.Part.class), this::followBattle);
+            session.team(info, team -> {
+                companion.note(team);
+                followBattle(team);
+            });
             return;
         }
-        if (!docked || companion.getVisibility() != View.VISIBLE) return;
+        if (!docked || companion.getVisibility() != View.VISIBLE) {
+            if (companion.tracking()) session.team(info, companion::note);
+            return;
+        }
         session.team(info, companion.parts(), team -> {
             companion.update(team);
             followBattle(team);
@@ -681,7 +687,10 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
             next.setContentView(view);
             next.setOnCancelListener(d -> close.run());
             dialog = next;
-            next.setOnDismissListener(d -> { if (dialog == next) dialog = null; });
+            next.setOnDismissListener(d -> {
+                if (dialog == next) dialog = null;
+                if (companion != null) companion.reloadRun();
+            });
             next.show();
         });
     }

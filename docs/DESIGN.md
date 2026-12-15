@@ -27,7 +27,9 @@ The app uses a dark purple base with soft text. Each console has its own accent 
 
 - Pause (76 dp) and the tab (44 dp) sit 10 dp apart as a centered pair upright, and L and R keep 12 dp clear of them.
 - On SNES and DS the four face buttons are 8% smaller than the standard button and spread wider, so they neither touch nor reach R.
-- Upright, Mic sits midway between the D-pad and Y, with the screens button below it. In games with Game info the **EOS** button takes that place (on DS, Mic's), and opens the companion screen.
+- Upright, Mic sits midway between the D-pad and Y, with the screens button below it. In games with Game info the **EOS** button takes that place (on DS, Mic's), and opens the companion screen, with **FF** above it.
+- GBA and DS upright, with the panel open, use three separate rows (shoulders, play buttons, Select and Start), so nothing touches.
+- Sideways, the bottom keys are matching pairs: Select and EOS on the left, FF and Start on the right.
 
 ## Skins
 
