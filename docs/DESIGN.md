@@ -21,6 +21,7 @@ The app uses a dark purple base with soft text. Each console has its own accent 
 - Sideways and collapsed, the pad and buttons sit lower, nearer the thumbs. On N64 the stick goes above the D-pad, and Z moves beside R.
 - **DS one-screen mode** hides the bottom screen and enlarges the top one. It is remembered per game, because some games need touch. The biggest picture is sideways, one screen, panel collapsed.
 - On the test phone, sideways, collapsing gave SNES about twice the picture area. On DS, one screen alone gave about twice, and about four times with the panel collapsed too.
+- **DS touch panel:** sideways in one-screen mode, the Touch button replaces X, Y, A and B with the bottom screen. The top screen keeps its size while the side panels are open, because the D-pad's panel gives up its spare width. With the panels collapsed, the top screen shrinks to make room. It is not remembered, since it belongs to a moment such as a battle menu. The bottom screen is shown whole: a game draws it as one picture, so menus and their results cannot be separated.
 
 ### Spacing
 

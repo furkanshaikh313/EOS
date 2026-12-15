@@ -60,6 +60,7 @@ Audio: game peak 16785, speed 99%, dropouts 2, played 163400, media volume 5/15,
 | Dawn and Neon | All seven consoles upright and sideways; Dawn also collapsed sideways |
 | Arcade, Walnut, Candy | SNES, NES, N64, GBA, DS and Genesis upright; N64 and DS sideways; GBA collapsed |
 | The five newer skins | Chosen from the menu; A and the D-pad show presses |
+| DS touch panel | Taps within about 1 DS pixel on Dawn, Retro, Candy and Clear, and on Neon collapsed; turning and switching back |
 | Update from 1.1 to 1.2 | All 62 files unchanged |
 | Back up, uninstall, install, restore | Saves, dates, names, locks, cheats and settings unchanged |
 | Restore with different progress on both sides | Both choices; no save state lost |
@@ -72,7 +73,8 @@ Audio: game peak 16785, speed 99%, dropouts 2, played 163400, media volume 5/15,
 - N64 sound
 - Backups on a real phone, between two phones, to cloud folders, or with very large libraries
 - The sound fix on a real phone
-- DS touch while the panel is collapsed
+- DS touch in the two-screen view while the panel is collapsed
+- The DS touch panel in a real game or on a real phone
 - Tablets, Chromebooks, and a range of real phones
 - CheatBase results for a recognised commercial game, and cheats on consoles other than SNES
 - The one-color themed icon

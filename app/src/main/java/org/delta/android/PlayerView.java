@@ -37,6 +37,8 @@ final class PlayerView extends View {
     private final Paint videoPaint = new Paint();
     private final RectF display = new RectF(), picture = new RectF();
     private final RectF skinArea = new RectF();
+    /** The bottom DS screen when it stands in the right panel in place of the round buttons; empty otherwise. */
+    private final RectF touchArea = new RectF();
     private final Rect skinSource = new Rect();
     private final ArrayList<Control> controls = new ArrayList<>();
     private final SparseArray<Finger> fingers = new SparseArray<>();
@@ -48,9 +50,9 @@ final class PlayerView extends View {
     private final Paint artPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private Bitmap frame, spare;
     private float aspect = 4f / 3f;
-    private boolean showControls = true, collapsed, topOnly;
+    private boolean showControls = true, collapsed, topOnly, touchPanel;
     private ScreenPlacement screenPlacement;
-    private float panelTop, panelSide;
+    private float panelTop, panelSide, rightSide;
     private int held;
     private SurfaceHolder video;
     private boolean videoReady;
@@ -64,8 +66,8 @@ final class PlayerView extends View {
         void place(float x, float y, boolean skinHasMenu, float tabX, float tabY, boolean tab);
     }
 
-    /** Where the DS button that hides the bottom screen belongs (its centre). */
-    interface ScreenPlacement { void place(float x, float y); }
+    /** Where the DS buttons belong (their centres): the one that hides the bottom screen, and the one for the touch panel. */
+    interface ScreenPlacement { void place(float x, float y, float touchX, boolean touch); }
 
     void screenPlacement(ScreenPlacement placement) { screenPlacement = placement; }
 
@@ -157,12 +159,31 @@ final class PlayerView extends View {
                 }
             } else if (!picture.isEmpty()) {
                 // The DS picture is its two screens stacked, top one first.
-                skinSource.set(0, 0, frame.getWidth(), topOnly ? frame.getHeight() / 2 : frame.getHeight());
-                canvas.drawBitmap(frame, skinSource, picture, videoPaint);
+                if (topOnly) drawHalf(canvas, picture, 0);
+                else canvas.drawBitmap(frame, null, picture, videoPaint);
+                if (!touchArea.isEmpty()) drawHalf(canvas, touchArea, frame.getHeight() / 2);
             }
         } finally {
             video.unlockCanvasAndPost(canvas);
         }
+    }
+
+    /** Draws one DS screen, whose first row is {@code from}. */
+    private void drawHalf(Canvas canvas, RectF target, int from) {
+        int half = frame.getHeight() / 2;
+        if (!smooth) {
+            skinSource.set(0, from, frame.getWidth(), from + half);
+            canvas.drawBitmap(frame, skinSource, target, videoPaint);
+            return;
+        }
+        // Smoothing blends neighboring rows, so stop half a row short of the other screen or it shows as a line.
+        float first = from == 0 ? 0 : from + .5f, scale = target.height() / (half - .5f);
+        canvas.save();
+        canvas.clipRect(target);
+        canvas.translate(target.left, target.top - first * scale);
+        canvas.scale(target.width() / frame.getWidth(), scale);
+        canvas.drawBitmap(frame, 0, 0, videoPaint);
+        canvas.restore();
     }
 
     private RectF skinRect(RectF target) {
@@ -229,6 +250,17 @@ final class PlayerView extends View {
         inputChanged.run();
     }
 
+    /** Puts the bottom DS screen in the right panel, instead of the round buttons, while only the top one is enlarged. */
+    void touchPanel(boolean shown) {
+        if (touchPanel == shown) return;
+        synchronized (frameLock) { touchPanel = shown; }
+        clearTouches();
+        relayout();
+        inputChanged.run();
+    }
+
+    private boolean touchOpen() { return touchPanel && topOnly && showControls && wide(); }
+
     /** Width over height of the picture as shown. */
     private float shape() {
         float ratio = aspect > 0 ? aspect : 4f / 3f;
@@ -291,6 +323,13 @@ final class PlayerView extends View {
         boolean touching = false;
         for (int i = 0; i < fingers.size(); i++) {
             Finger finger = fingers.valueAt(i);
+            if (finger.screen && !touchArea.isEmpty()) {
+                // The game sees both screens as one tall picture, with this one as the lower half.
+                touchX = axis((finger.x - touchArea.centerX()) / (touchArea.width() / 2));
+                touchY = axis(Math.max(0, (finger.y - touchArea.top) / touchArea.height()));
+                touching = true;
+                continue;
+            }
             if (finger.screen) {
                 touchX = axis((finger.x - picture.centerX()) / Math.max(1, picture.width() / 2));
                 touchY = axis((finger.y - picture.centerY()) / Math.max(1, picture.height() / 2));
@@ -420,7 +459,10 @@ final class PlayerView extends View {
             float tab = collapsed || style == BuiltInSkin.CLEAR ? beside
                     : Math.max(beside, panelSide - Ui.dp(getContext(), 32) - edge);
             menuPlacement.place(x, y, false, tab, y, true);
-            placeScreenButton(w - x, y);
+            // On the right panel's inner edge, at least 10dp from the screens button.
+            float touch = w - x - Ui.dp(getContext(), 86);
+            if (!collapsed && style != BuiltInSkin.CLEAR) touch = Math.min(touch, w - rightSide + Ui.dp(getContext(), 48) + edge);
+            if (screenPlacement != null) screenPlacement.place(w - x, y, touch, topOnly);
         } else if (showControls) {
             float y = panelTop + inset + (retroBody() ? Ui.dp(getContext(), 4) : 0);
             float mic = y, micX = w / 2, select = h;
@@ -441,7 +483,7 @@ final class PlayerView extends View {
     }
 
     private void placeScreenButton(float x, float y) {
-        if (screenPlacement != null) screenPlacement.place(x, y);
+        if (screenPlacement != null) screenPlacement.place(x, y, x, false);
     }
 
     /** A spot for the collapse tab where it cannot steal touches from an imported skin's buttons. */
@@ -460,6 +502,7 @@ final class PlayerView extends View {
 
     private void layoutControls() {
         controls.clear();
+        touchArea.setEmpty();
         float w = getWidth(), h = getHeight();
         if (w < 1 || h < 1) return;
         float margin = 0;
@@ -487,6 +530,11 @@ final class PlayerView extends View {
                 // See-through controls float over a full-size picture.
                 display.set(panelSide, margin, w - panelSide, h - margin);
             }
+            rightSide = panelSide;
+            if (touchOpen()) {
+                layoutTouchPanel(w, h, shape);
+                return;
+            }
             placeControls(panelSide / 2, w - panelSide / 2, h * 0.14f, panelSide, h * 0.82f, true);
         } else {
             float area = Math.min(h * (console == Console.DS && !topOnly ? .31f : .41f), w * .65f);
@@ -499,6 +547,25 @@ final class PlayerView extends View {
             panelTop = h - area;
             placeControls(w * .23f, w * .77f, h - area, w * .42f, area, false);
         }
+    }
+
+    /** The D-pad side gives up its spare width, so the top screen keeps its size and the touch screen gets more room. */
+    private void layoutTouchPanel(float w, float h, float shape) {
+        float usual = Math.min(w * .27f, h * .62f), width = collapsed ? panelSide : usual;
+        float edge = Ui.dp(getContext(), retro() && !collapsed ? 14 : 8);
+        panelSide = Math.min(usual, Math.max(width * .74f + Ui.dp(getContext(), 30), Ui.dp(getContext(), 154)));
+        rightSide = usual * 2 - panelSide;
+        display.set(panelSide, 0, w - rightSide, h);
+        placeControls(panelSide / 2, w - rightSide / 2, h * .14f, width, h * .82f, true);
+        controls.removeIf(control -> control.id == A || control.id == B || control.id == X || control.id == Y);
+        float top = 0, bottom = h;
+        for (Control control : controls) {
+            if (control.id == R) top = control.bounds.bottom + edge;
+            if (control.id == START) bottom = control.bounds.top - edge * 1.5f;
+        }
+        float wide = Math.min(rightSide - edge * 2, (bottom - top) * shape), tall = wide / shape;
+        float x = w - rightSide / 2, y = (top + bottom) / 2;
+        touchArea.set(x - wide / 2, y - tall / 2, x + wide / 2, y + tall / 2);
     }
 
     private void placeControls(float left, float right, float top, float width, float height, boolean wide) {
@@ -592,6 +659,7 @@ final class PlayerView extends View {
             for (ControllerSkin.Screen screen : skin.screens()) canvas.clipOutRect(skinRect(screen.target()));
         } else if (!picture.isEmpty()) {
             canvas.clipOutRect(picture);
+            if (!touchArea.isEmpty()) canvas.clipOutRect(touchArea);
         }
         canvas.drawColor(Color.BLACK);
         if (usingSkin()) {
@@ -653,6 +721,11 @@ final class PlayerView extends View {
             if (style == BuiltInSkin.CLASSIC && console == Console.GBC) drawSpeaker(canvas, w, h);
         }
         if (theme.well() != 0) drawWells(canvas);
+        if (!touchArea.isEmpty()) {
+            float rim = Ui.dp(getContext(), 4);
+            paint.setColor(0xff0b0a10);
+            canvas.drawRoundRect(touchArea.left - rim, touchArea.top - rim, touchArea.right + rim, touchArea.bottom + rim, rim, rim, paint);
+        }
     }
 
     /** Each body's own pattern, kept inside its rounded shape. {@code area} is the part that is on screen. */
@@ -1061,7 +1134,8 @@ final class PlayerView extends View {
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             float x = event.getX(index), y = event.getY(index);
             Control control = hit(x, y);
-            boolean screen = control == null && console == Console.DS && !topOnly && picture.contains(x, y) && y >= picture.centerY();
+            boolean screen = control == null && console == Console.DS && (touchArea.contains(x, y)
+                    || !topOnly && picture.contains(x, y) && y >= picture.centerY());
             fingers.put(id, new Finger(control, x, y, screen));
             if (control != null && haptics) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         } else if (action == MotionEvent.ACTION_MOVE) {
