@@ -29,6 +29,10 @@ docs/                   these documents
 | `ControllerSkin` | Reads `.deltaskin` files |
 | `SaveStatesDialog` | Save and load screens, backups |
 | `CheatList`, `CheatsDialog` | Stored cheats; the cheat editor and search |
+| `GameInfo` | Live details read from a recognised game's memory; picks the reader by cartridge header |
+| `GameBoyReader`, `Gen3Reader`, `Gen4Reader`, `Gen5Reader` | Live details in Red/Blue/Yellow and Gold/Silver/Crystal; Ruby to LeafGreen; Diamond to SoulSilver; Black to White 2: the team, the player, the bag, the dex, the PC boxes, the battle in progress and badge art |
+| `KantoMap`, `HoennMap`, `SinnohMap`, `DsImage` | The region maps drawn from the player's ROM (FireRed/LeafGreen, Ruby/Sapphire/Emerald, Platinum), and a reader for the DS games' palette, tile and tile-map files |
+| `CompanionView` | The companion: docked under the game in portrait and refreshed live, or full screen from the pause menu; Home, Party, Dex, Map, Bag, Boxes and Battle tabs in rounded cards |
 | `Logs`, `LogProvider`, `EosApp` | Log files, the shared report, startup |
 | `Ui` | Shared colors, buttons, text and layout helpers |
 

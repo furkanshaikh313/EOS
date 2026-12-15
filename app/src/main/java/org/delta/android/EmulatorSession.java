@@ -77,7 +77,7 @@ final class EmulatorSession {
     private AudioTrack audio;
     private AudioRecord microphone;
     private int microphoneRate;
-    private byte[] previousBattery;
+    private byte[] previousBattery, previousClock;
 
     EmulatorSession(Context context, GameStore store, GameStore.Game game, Client client, boolean muted,
                     boolean deviceMicrophone, String[] initialCheats) {
@@ -137,6 +137,11 @@ final class EmulatorSession {
             batteryRejected = true;
             tell("The core could not read this in-game save.");
         }
+        // Without this, a Game Boy Color clock restarts each launch and the game reports it as reset.
+        previousClock = readFile(store.clock(game));
+        if (previousClock != null && !writeClock(previousClock)) {
+            Logs.w("The core did not accept the saved clock (" + previousClock.length + " bytes)");
+        }
     }
 
     private boolean batteryRejected;
@@ -176,6 +181,50 @@ final class EmulatorSession {
             if (!opened || closed) return;
             boolean success = saveState(slot);
             main.post(() -> { if (!closed) done.accept(success); });
+        });
+    }
+
+    /** Reads live game details on the worker, between frames, and hands them to the main thread. */
+    void team(GameInfo info, Consumer<GameInfo.Team> done) { team(info, java.util.EnumSet.noneOf(GameInfo.Part.class), done); }
+
+    /** As above, with the battle in progress and the [parts] asked for, each left null if it fails. */
+    void team(GameInfo info, java.util.Set<GameInfo.Part> parts, Consumer<GameInfo.Team> done) {
+        WORKER.execute(() -> {
+            if (!opened || closed) return;
+            GameInfo.Memory memory = this::readMemory;
+            GameInfo.Team read = info.team(memory);
+            try {
+                read = read.with(info.trainer(memory));
+            } catch (RuntimeException error) {
+                Logs.w("Could not read the player's details", error);
+            }
+            try {
+                read = read.withBattle(info.battle(memory));
+            } catch (RuntimeException error) {
+                Logs.w("Could not read the battle", error);
+            }
+            try {
+                if (parts.contains(GameInfo.Part.BAG)) read = read.withBag(info.bag(memory));
+            } catch (RuntimeException error) {
+                Logs.w("Could not read the bag", error);
+            }
+            try {
+                if (parts.contains(GameInfo.Part.DEX)) read = read.withDex(info.dex(memory));
+            } catch (RuntimeException error) {
+                Logs.w("Could not read the dex", error);
+            }
+            try {
+                if (parts.contains(GameInfo.Part.BOXES)) read = read.withBoxes(info.boxes(memory));
+            } catch (RuntimeException error) {
+                Logs.w("Could not read the boxes", error);
+            }
+            try {
+                if (parts.contains(GameInfo.Part.GUIDE)) read = read.withGuide(info.guide(memory));
+            } catch (RuntimeException error) {
+                Logs.w("Could not read the guide", error);
+            }
+            GameInfo.Team team = read;
+            main.post(() -> { if (!closed) done.accept(team); });
         });
     }
 
@@ -384,6 +433,7 @@ final class EmulatorSession {
 
     private boolean flushBattery(boolean notify) {
         if (!hasPlayed || batteryRejected) return true;
+        flushClock();
         byte[] bytes = readSave(false);
         if (bytes == null || Arrays.equals(previousBattery, bytes)) return true;
         try {
@@ -394,6 +444,18 @@ final class EmulatorSession {
             if (notify) tell("Could not write the in-game save.");
             Logs.w("Save write failed", error);
             return false;
+        }
+    }
+
+    /** Stores the cartridge clock beside the in-game save. Only Game Boy Color clock games have one. */
+    private void flushClock() {
+        byte[] bytes = readClock();
+        if (bytes == null || Arrays.equals(previousClock, bytes)) return;
+        try {
+            writeFile(store.clock(game), bytes);
+            previousClock = bytes;
+        } catch (IOException error) {
+            Logs.w("Clock write failed", error);
         }
     }
 
@@ -559,6 +621,9 @@ final class EmulatorSession {
                                 boolean touching, boolean audio, boolean video);
     private native byte[] readSave(boolean state);
     private native boolean writeSave(byte[] data, boolean state);
+    private native byte[] readClock();
+    private native boolean writeClock(byte[] data);
+    private native byte[] readMemory(long address, int size);
     private native void resetCore();
     private native void setCheats(String[] cheats);
 }

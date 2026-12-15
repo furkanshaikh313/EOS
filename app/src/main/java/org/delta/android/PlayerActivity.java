@@ -29,6 +29,8 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -59,6 +61,8 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     private TextView status;
     private Button menu, tab, screens, touch;
     private EmulatorSession session;
+    /** Live details EOS can read for this game; null for most games. */
+    private GameInfo info;
     private SharedPreferences controllerSettings, gameSettings, playback;
     private CheatList cheats;
     private SkinStore skins;
@@ -73,6 +77,17 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     private int controllerId = -1, remapping = -1;
     private int skinRequest;
     private Bitmap pendingScreenshot;
+    /** The companion docked under the game in portrait, for games EOS can read; null otherwise. */
+    private CompanionView companion;
+    private boolean docked;
+    private boolean steppedAside, inBattle;
+    /** Refreshes the docked companion about once a second while the game runs. */
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            refreshCompanion();
+            if (companion != null && !isDestroyed()) companion.postDelayed(this, 1000);
+        }
+    };
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -97,6 +112,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         speed = playback.getFloat("speed-" + game.console().name(), 3);
         inputManager = getSystemService(InputManager.class);
         if (inputManager != null) inputManager.registerInputDeviceListener(this, null);
+        info = GameInfo.detect(game.console(), store.rom(game));
         build();
         hideBars(getResources().getConfiguration());
         loadCollapsed(getResources().getConfiguration());
@@ -133,6 +149,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     }
 
     @Override protected void onDestroy() {
+        if (companion != null) companion.removeCallbacks(poll);
         if (dialog != null) dialog.dismiss();
         if (pendingScreenshot != null) pendingScreenshot.recycle();
         if (session != null) session.close();
@@ -304,8 +321,11 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         screen = new PlayerView(this, game.console(), getIntent().getBooleanExtra("smooth", false),
                 getIntent().getBooleanExtra("haptics", true), this::sendInput, this::pauseMenu);
         screen.videoSurface(video);
+        if (info != null) screen.teamButton(this::teamButton);
+        screen.fastButton(this::fastButton);
         stage.addView(video, new FrameLayout.LayoutParams(-1, -1));
         stage.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        if (info != null) dockCompanion(stage);
         status = Ui.text(this, "Launching " + game.console().label + "…", 18, Ui.INK, true);
         status.setGravity(Gravity.CENTER);
         status.setBackgroundColor(Color.argb(235, 19, 18, 26));
@@ -376,6 +396,66 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         Ui.attach(this, area, 0, 0);
     }
 
+    /** Puts the companion in the room the player view leaves for it between the picture and the buttons. */
+    private void dockCompanion(FrameLayout stage) {
+        companion = new CompanionView(this, info, gameSettings, null);
+        companion.setVisibility(View.GONE);
+        companion.onNeed(parts -> refreshCompanion());
+        stage.addView(companion, new FrameLayout.LayoutParams(0, 0));
+        docked = playback.getBoolean(dockKey(), game.console() != Console.DS);
+        screen.dockPlacement(area -> {
+            boolean show = docked && !area.isEmpty();
+            companion.setVisibility(show ? View.VISIBLE : View.GONE);
+            if (!show) return;
+            FrameLayout.LayoutParams at = (FrameLayout.LayoutParams) companion.getLayoutParams();
+            int width = Math.round(area.width()), height = Math.round(area.height());
+            int left = Math.round(area.left), top = Math.round(area.top);
+            if (at.width == width && at.height == height && at.leftMargin == left && at.topMargin == top) return;
+            at.width = width;
+            at.height = height;
+            at.leftMargin = left;
+            at.topMargin = top;
+            companion.setLayoutParams(at);
+        });
+        screen.docked(docked);
+        companion.postDelayed(poll, 1000);
+    }
+
+    /** DS keeps its own choice, as there the companion covers the touch screen; it starts closed. */
+    private String dockKey() { return game.console() == Console.DS ? "companion-docked-ds" : "companion-docked"; }
+
+    private void refreshCompanion() {
+        if (companion == null || session == null || !ready || inMenu) return;
+        if (steppedAside) {
+            session.team(info, java.util.EnumSet.noneOf(GameInfo.Part.class), this::followBattle);
+            return;
+        }
+        if (!docked || companion.getVisibility() != View.VISIBLE) return;
+        session.team(info, companion.parts(), team -> {
+            companion.update(team);
+            followBattle(team);
+        });
+    }
+
+    /**
+     * On DS the battle's own buttons are on the bottom screen, so the companion steps aside when one starts and
+     * comes back when it ends. Opening it during the battle keeps it open.
+     */
+    private void followBattle(GameInfo.Team team) {
+        if (game.console() != Console.DS || isDestroyed()) return;
+        boolean battle = team.battle() != null;
+        if (battle && !inBattle && docked) {
+            steppedAside = true;
+            docked = false;
+            screen.docked(false);
+        } else if (!battle && steppedAside) {
+            steppedAside = false;
+            docked = true;
+            screen.docked(true);
+        }
+        inBattle = battle;
+    }
+
     private Button smallButton(int height) {
         Button button = Ui.button(this, "", false);
         button.setTextSize(12);
@@ -407,6 +487,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     @Override public void ready() {
         status.setVisibility(View.GONE);
         ready = true;
+        refreshCompanion();
         menu.setText("Pause");
         tab.setVisibility(tabAllowed ? View.VISIBLE : View.INVISIBLE);
         if (screens != null) screens.setVisibility(View.VISIBLE);
@@ -487,8 +568,22 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
                 fast ? "Disable fast forward" : "Fast forward " + speedName(speed), "Fast-forward speed", "Hold buttons",
                 showControls ? "Hide touch controls" : "Show touch controls", "Controller skin", "Map controller / keyboard",
                 "Restart game", "Save screenshot", "Back to library"};
+        // "Game info" appears after Cheats only for games EOS can read; the cases below keep their numbers.
+        final int infoAt = 4;
+        if (info != null) {
+            String[] longer = new String[choices.length + 1];
+            System.arraycopy(choices, 0, longer, 0, infoAt);
+            longer[infoAt] = "Game info";
+            System.arraycopy(choices, infoAt, longer, infoAt + 1, choices.length - infoAt);
+            choices = longer;
+        }
         show(resumeOnCancel(new AlertDialog.Builder(this).setTitle("Game paused")
-                .setItems(choices, (d, which) -> {
+                .setItems(choices, (d, picked) -> {
+                    if (info != null && picked == infoAt) {
+                        gameInfo(false);
+                        return;
+                    }
+                    int which = info != null && picked > infoAt ? picked - 1 : picked;
                     switch (which) {
                         case 0 -> slots(true);
                         case 1 -> slots(false);
@@ -503,6 +598,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
                         case 4 -> {
                             fast = !fast;
                             session.fast(fast);
+                            screen.fast(fast);
                             resumeGame();
                         }
                         case 5 -> speeds();
@@ -526,6 +622,68 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
                         case 12 -> exitGame();
                     }
                 })));
+    }
+
+    /** The FF key: fast forward on or off, as in the pause menu. */
+    private void fastButton() {
+        if (!ready || inMenu || session == null) return;
+        fast = !fast;
+        session.fast(fast);
+        screen.fast(fast);
+    }
+
+    /** The "EOS" button on the controller: pauses and shows the team, then Resume goes straight back. */
+    private void teamButton() {
+        if (!ready || inMenu || info == null) return;
+        if (companion != null && screen.canDock()) {
+            // In portrait the companion docks under the game, live, and this shows or hides it.
+            docked = !docked;
+            steppedAside = false;
+            playback.edit().putBoolean(dockKey(), docked).apply();
+            screen.docked(docked);
+            refreshCompanion();
+            return;
+        }
+        inMenu = true;
+        clearInput();
+        session.paused(true);
+        gameInfo(true);
+    }
+
+    /**
+     * The companion screen in a recognised game: the team and the player's whereabouts, read live from its
+     * memory while paused. Closing it goes back to the game when it was opened with the "EOS" button, and
+     * to the pause menu when it was opened from there.
+     */
+    private void gameInfo(boolean fromButton) {
+        session.team(info, java.util.EnumSet.of(GameInfo.Part.DEX), team -> {
+            if (!inMenu) return;
+            Runnable close = fromButton ? this::resumeGame : this::showPauseItems;
+            Dialog next = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen);
+            CompanionView view = new CompanionView(this, info, gameSettings, () -> {
+                next.dismiss();
+                close.run();
+            });
+            view.onNeed(parts -> session.team(info, parts, view::update));
+            view.update(team);
+            int base = Ui.dp(this, 8);
+            // Clear of the status and navigation bars, which the full-screen window may draw over.
+            view.setOnApplyWindowInsetsListener((v, insets) -> {
+                int top = 0, bottom = 0;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
+                    top = bars.top;
+                    bottom = bars.bottom;
+                }
+                v.setPadding(base, base + top, base, base + bottom);
+                return insets;
+            });
+            next.setContentView(view);
+            next.setOnCancelListener(d -> close.run());
+            dialog = next;
+            next.setOnDismissListener(d -> { if (dialog == next) dialog = null; });
+            next.show();
+        });
     }
 
     private void screenshot() {
@@ -632,6 +790,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
                     session.speed(speed);
                     fast = true;
                     session.fast(true);
+                    screen.fast(true);
                     d.dismiss();
                     resumeGame();
                 }));

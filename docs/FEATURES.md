@@ -7,6 +7,7 @@
 - Automatic titles and covers, custom covers, rename, search, filter by console
 - Shortcuts to recent games from the app icon
 - Import and export of in-game saves
+- Cartridge clocks keep running between sessions (Game Boy Color clock games; GBA uses the phone's time)
 
 **Playing**
 - NES, SNES, N64, Game Boy / Color, GBA, DS and Genesis
@@ -29,6 +30,18 @@
 **Look**
 - Nine built-in skins plus imported skins, per game or per console, with adjustable opacity
 - Collapsible controls, upright and sideways
+
+**Game info**
+- In the monster-collecting series on Game Boy and Color (generations 1 and 2), GBA (generation 3, and hacks that keep its layout) and DS (generations 4 and 5): a companion read live from the game
+- Upright, it docks between the game and the controller and refreshes about once a second as you play; the **EOS** button (in place of Mic on DS) hides or shows it. Sideways, with an imported skin, or from Game info in the pause menu, it fills the screen while the game is paused
+- A header with where you are, your money and play time, and tabs:
+  - Home: the team, the region map and the trainer card at a glance
+  - Party: each member's icon from your own cartridge, name, level, gender, status and an HP bar that turns yellow then red; tap one for its types and moves, with the PP left out of each move's most (PP Ups counted)
+  - Dex: seen and caught counts and a list by national or regional number, filtered to caught, seen or missing
+  - Map: the game's own region map with your icon on your area (FireRed and LeafGreen, Platinum; Emerald, Ruby and Sapphire written, untested), and your name, badges in the game's own art, money and play time
+  - Bag: each pocket and its items with counts
+  - Boxes: every PC box, with icons; tap one for its details
+  - Battle: appears during a battle, with the foe's level, types, status, HP and moves
 
 **Problems**
 - Share logs, from Settings or from the "Emulation stopped" message

@@ -78,6 +78,22 @@ The port built cleanly and ran games for all seven systems, but it looked basic 
 - A small DS program that marks where it is touched was used to measure taps.
 - Also fixed a thin line from the bottom screen at the lower edge of the top one.
 
+### 19. Cartridge clock (15 Dec)
+- **Report:** the clock in Pokemon games did not work.
+- **Cause:** EOS saved only save RAM. Gambatte keeps the Game Boy Color clock in a separate block, which was never stored, so it restarted at every launch. VBA-M enables the GBA clock only for game codes it knows, so hacks had none.
+- **Fix:** store the clock as `clock.rtc` beside the in-game save and include it in backups; force the GBA clock for the third-generation Pokemon codes; accept Game Boy saves with an appended clock.
+
+### 20. Game info (15 Dec)
+- **Request:** take the memory reading from PokeDaisy; then, study it and write EOS's own version.
+- Added memory-map support to the bridge, and a **Game info** page showing the team in the series' Game Boy and GBA games, and only in those. Addresses checked against pret's symbol files; names read from the player's ROM.
+- Named neutrally, after a decision to keep EOS a general player: see [DESIGN.md](DESIGN.md#game-specific-features).
+- Then: party icons, types and gender from the player's ROM; the DS games (generation 4); an **EOS** button on the controller; and a companion screen in a pixel style (party grid, details, Map page with location, badges, money and time), after the owner asked for it to look like a game's party screen.
+
+### 21. Companion like PokeDaisy (15 Dec)
+- **Request:** the same support PokeDaisy has, and its clean look: similar, not a copy.
+- Studied PokeDaisy running FireRed on the emulator. The companion now docks between the game and the controller and refreshes live, in rounded cards in EOS's colours, with Home, Party, Dex, Map, Bag, Boxes and Battle tabs.
+- Readers gained the bag, the dex, the PC boxes, the battle, badge art and region maps (Kanto, Hoenn, Sinnoh), and a Gen 5 reader. FireRed and Platinum were checked against the owner's saves; the other games are written from pret, PKHeX and other public sources and are untested.
+
 ## Lessons
 
 - Test what the player experiences: measure the sound, look at the screen.
