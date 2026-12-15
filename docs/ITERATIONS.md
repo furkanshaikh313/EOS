@@ -72,6 +72,12 @@ The port built cleanly and ran games for all seven systems, but it looked basic 
 ### 17. Five more skins (14 Dec, version 1.3)
 - **Request:** five new skins. Added Dawn, Neon, Arcade, Walnut and Candy, all drawn in code for every console and layout.
 
+### 18. DS touch panel (15 Dec, version 1.4)
+- **Request:** use battle menus without leaving the big one-screen view, with the round buttons removed to make room.
+- Splitting options and responses between the two sides was considered and dropped: the game sends one picture.
+- A small DS program that marks where it is touched was used to measure taps.
+- Also fixed a thin line from the bottom screen at the lower edge of the top one.
+
 ## Lessons
 
 - Test what the player experiences: measure the sound, look at the screen.

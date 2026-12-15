@@ -12,7 +12,7 @@
 - NES, SNES, N64, Game Boy / Color, GBA, DS and Genesis
 - Touch controls, physical controllers and keyboards, with button remapping
 - Hold buttons, touch feedback, GBA motion controls
-- DS touch screen, simulated or real microphone, one-screen mode
+- DS touch screen, simulated or real microphone, one-screen mode, and a touch panel beside the big top screen
 - Fast forward at 1.5×, 2×, 3×, 4× or 8×, remembered per console
 - Screenshots, optional video smoothing
 

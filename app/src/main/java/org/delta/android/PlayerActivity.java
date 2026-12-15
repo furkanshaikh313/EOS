@@ -57,7 +57,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     private GameStore.Game game;
     private PlayerView screen;
     private TextView status;
-    private Button menu, tab, screens;
+    private Button menu, tab, screens, touch;
     private EmulatorSession session;
     private SharedPreferences controllerSettings, gameSettings, playback;
     private CheatList cheats;
@@ -67,7 +67,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     private SensorManager motionSensors;
     private Dialog dialog;
     private BuiltInSkin overlay;
-    private boolean ready, inMenu, fast, showControls = true, collapsed, tabAllowed;
+    private boolean ready, inMenu, fast, showControls = true, collapsed, tabAllowed, touchAllowed, touchPanel;
     private int physicalButtons, dpad, x, y, cx, cy;
     private int gyro, tiltX, tiltY;
     private int controllerId = -1, remapping = -1;
@@ -163,6 +163,14 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         screen.topOnly(topOnly);
         screens.setText(topOnly ? "2 screens" : "1 screen");
         screens.setContentDescription(topOnly ? "Show bottom screen" : "Hide bottom screen");
+    }
+
+    /** Not remembered: it belongs to a moment in a game, such as a battle menu. */
+    private void applyTouch(boolean shown) {
+        touchPanel = shown;
+        screen.touchPanel(shown);
+        touch.setText(shown ? "Buttons" : "Touch");
+        touch.setContentDescription(shown ? "Show buttons" : "Show touch screen in place of the buttons");
     }
 
     private void applyCollapsed() {
@@ -341,28 +349,42 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
             matchOverlay(screen.body());
         });
         if (game.console() == Console.DS) {
-            screens = Ui.button(this, "", false);
-            screens.setTextSize(12);
-            screens.setPadding(0, 0, 0, 0);
             int low = Ui.dp(this, 32);
-            screens.setMinHeight(low);
-            screens.setMinimumHeight(low);
-            screens.setBackground(Ui.clickable(this, 0x99383444, 16));
-            screens.setVisibility(View.INVISIBLE);
+            screens = smallButton(low);
+            touch = smallButton(low);
+            touch.setOnClickListener(v -> applyTouch(!touchPanel));
+            stage.addView(touch, new FrameLayout.LayoutParams(width, low));
+            applyTouch(false);
             screens.setOnClickListener(v -> {
                 boolean only = !gameSettings.getBoolean("top-screen-only", false);
                 gameSettings.edit().putBoolean("top-screen-only", only).apply();
+                applyTouch(false);
                 applyScreens(only);
             });
             stage.addView(screens, new FrameLayout.LayoutParams(width, low));
-            screen.screenPlacement((x, y) -> {
+            screen.screenPlacement((x, y, touchX, canTouch) -> {
                 screens.setTranslationX(x - width / 2f);
                 screens.setTranslationY(y - low / 2f);
+                touch.setTranslationX(touchX - width / 2f);
+                touch.setTranslationY(y - low / 2f);
+                touchAllowed = canTouch;
+                touch.setVisibility(ready && canTouch ? View.VISIBLE : View.INVISIBLE);
             });
             applyScreens(gameSettings.getBoolean("top-screen-only", false));
         }
         area.addView(stage, new FrameLayout.LayoutParams(-1, -1));
         Ui.attach(this, area, 0, 0);
+    }
+
+    private Button smallButton(int height) {
+        Button button = Ui.button(this, "", false);
+        button.setTextSize(12);
+        button.setPadding(0, 0, 0, 0);
+        button.setMinHeight(height);
+        button.setMinimumHeight(height);
+        button.setBackground(Ui.clickable(this, 0x99383444, 16));
+        button.setVisibility(View.INVISIBLE);
+        return button;
     }
 
     /** Gives the app's own buttons the skin's colors while its body is behind them. */
@@ -371,7 +393,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         overlay = body;
         int[] colors = body == null ? null : body.overlay();
         int back = colors == null ? 0x99383444 : colors[0], ink = colors == null ? Ui.INK : colors[1];
-        for (Button button : new Button[]{menu, tab, screens}) {
+        for (Button button : new Button[]{menu, tab, screens, touch}) {
             if (button == null) continue;
             button.setBackground(Ui.clickable(this, back, body == BuiltInSkin.RETRO ? 8 : 18));
             button.setTextColor(ink);
@@ -388,6 +410,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         menu.setText("Pause");
         tab.setVisibility(tabAllowed ? View.VISIBLE : View.INVISIBLE);
         if (screens != null) screens.setVisibility(View.VISIBLE);
+        if (touch != null && touchAllowed) touch.setVisibility(View.VISIBLE);
         explainSilence();
     }
 
