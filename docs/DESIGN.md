@@ -34,11 +34,22 @@ The app uses a dark purple base with soft text. Each console has its own accent 
 | --- | --- |
 | **Classic** | Colored after each console. Default, except on NES |
 | **Retro** | Light frame, dark recessed panel with ridges, red dished buttons on light plates, red lettering. Default on NES |
+| **Dawn** | EOS's own colors: a purple to orange sky with a rising sun |
+| **Neon** | Near-black with a faint grid; lit outlines that fill with light when pressed |
+| **Arcade** | Blue cabinet with racing stripes and glossy domed buttons |
+| **Walnut** | Wood grain, a brass edge, brass and ivory buttons |
+| **Candy** | Pastel pink to blue with white dots |
 | **Midnight** | Dark body with colored buttons |
 | **Clear** | See-through buttons with adjustable opacity |
 | **Imported** | `.deltaskin` files, several per console |
 
 Players choose for one game or for all games on that console.
+
+Retro and the five after it keep their own button colors, see-through, when the panel is collapsed. Classic and Midnight switch to Clear's look. Pause, the tab and the screens button take the skin's colors while its body is visible; see `BuiltInSkin.overlay`.
+
+![Dawn, Neon, Arcade, Walnut and Candy](images/new-skins.png)
+
+To add a skin: give it a value, a theme, button colors and overlay colors in `BuiltInSkin`, and a pattern in `PlayerView.decorate`. Letters must stay readable on every button color, and the pressed state must be visible. Then check it with `tools/testing/skin_sheet.py`.
 
 ### Retro
 

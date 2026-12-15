@@ -69,6 +69,9 @@ The port built cleanly and ran games for all seven systems, but it looked basic 
 - Updating in place already kept them. Added one-file backup and restore, and Android's "keep app data" choice.
 - An empty save file stopped the first restore test partway, because a missing file also has length 0. Fixed.
 
+### 17. Five more skins (14 Dec, version 1.3)
+- **Request:** five new skins. Added Dawn, Neon, Arcade, Walnut and Candy, all drawn in code for every console and layout.
+
 ## Lessons
 
 - Test what the player experiences: measure the sound, look at the screen.

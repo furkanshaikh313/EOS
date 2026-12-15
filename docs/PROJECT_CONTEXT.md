@@ -10,7 +10,7 @@ It began as an Android port of [Delta](https://github.com/rileytestut/Delta), th
 | --- | --- |
 | App name | EOS |
 | Application ID | `org.delta.android` |
-| Version | 1.2 (version code 2) |
+| Version | 1.3 (version code 3) |
 | Android | 8.0 (API 26) and newer, target API 36 |
 | Processors | `arm64-v8a`, `x86_64` |
 | Language | Java 17, plus one C++ file for the core bridge |

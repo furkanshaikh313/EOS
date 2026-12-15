@@ -57,6 +57,9 @@ Audio: game peak 16785, speed 99%, dropouts 2, played 163400, media volume 5/15,
 | Share logs | Report created and share sheet opened |
 | Sound | Measured on NES, SNES, Game Boy, GBA, DS and Genesis |
 | Retro skin | All seven consoles in all four layouts, DS one-screen mode, and a button press |
+| Dawn and Neon | All seven consoles upright and sideways; Dawn also collapsed sideways |
+| Arcade, Walnut, Candy | SNES, NES, N64, GBA, DS and Genesis upright; N64 and DS sideways; GBA collapsed |
+| The five newer skins | Chosen from the menu; A and the D-pad show presses |
 | Update from 1.1 to 1.2 | All 62 files unchanged |
 | Back up, uninstall, install, restore | Saves, dates, names, locks, cheats and settings unchanged |
 | Restore with different progress on both sides | Both choices; no save state lost |

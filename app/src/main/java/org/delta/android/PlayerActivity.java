@@ -66,7 +66,8 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     private InputManager inputManager;
     private SensorManager motionSensors;
     private Dialog dialog;
-    private boolean retroOverlay, ready, inMenu, fast, showControls = true, collapsed, tabAllowed;
+    private BuiltInSkin overlay;
+    private boolean ready, inMenu, fast, showControls = true, collapsed, tabAllowed;
     private int physicalButtons, dpad, x, y, cx, cy;
     private int gyro, tiltX, tiltY;
     private int controllerId = -1, remapping = -1;
@@ -337,7 +338,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
             // INVISIBLE rather than GONE: this can run mid-layout, when a GONE view would stay unmeasured.
             // Hide it when the skin draws its own, so it cannot steal touches from the game.
             menu.setVisibility(skinHasMenu ? View.INVISIBLE : View.VISIBLE);
-            matchOverlay(screen.retroBody());
+            matchOverlay(screen.body());
         });
         if (game.console() == Console.DS) {
             screens = Ui.button(this, "", false);
@@ -364,14 +365,16 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         Ui.attach(this, area, 0, 0);
     }
 
-    /** Gives the app's own buttons the Retro plates while that body is behind them. */
-    private void matchOverlay(boolean retro) {
-        if (retroOverlay == retro) return;
-        retroOverlay = retro;
+    /** Gives the app's own buttons the skin's colors while its body is behind them. */
+    private void matchOverlay(BuiltInSkin body) {
+        if (overlay == body) return;
+        overlay = body;
+        int[] colors = body == null ? null : body.overlay();
+        int back = colors == null ? 0x99383444 : colors[0], ink = colors == null ? Ui.INK : colors[1];
         for (Button button : new Button[]{menu, tab, screens}) {
             if (button == null) continue;
-            button.setBackground(Ui.clickable(this, retro ? BuiltInSkin.PLATE : 0x99383444, retro ? 8 : 18));
-            button.setTextColor(retro ? 0xff26252a : Ui.INK);
+            button.setBackground(Ui.clickable(this, back, body == BuiltInSkin.RETRO ? 8 : 18));
+            button.setTextColor(ink);
         }
     }
 

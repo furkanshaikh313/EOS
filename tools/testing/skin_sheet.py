@@ -60,7 +60,7 @@ def capture(game, sideways):
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--adb', default='adb')
-parser.add_argument('--skin', default='retro', help='classic, retro, midnight or clear')
+parser.add_argument('--skin', default='retro', help='a built-in skin in small letters, such as retro or neon')
 parser.add_argument('--out', type=pathlib.Path, default=pathlib.Path('sheets'))
 args = parser.parse_args()
 args.out.mkdir(parents=True, exist_ok=True)

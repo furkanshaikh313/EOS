@@ -27,7 +27,7 @@
 - Search in the bundled CheatBase
 
 **Look**
-- Four built-in skins plus imported skins, per game or per console, with adjustable opacity
+- Nine built-in skins plus imported skins, per game or per console, with adjustable opacity
 - Collapsible controls, upright and sideways
 
 **Problems**

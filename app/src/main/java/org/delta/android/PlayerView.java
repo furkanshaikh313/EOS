@@ -235,7 +235,7 @@ final class PlayerView extends View {
         return topOnly ? ratio * 2 : ratio;
     }
 
-    private BuiltInSkin look() { return collapsed && !retro() ? BuiltInSkin.CLEAR : style; }
+    private BuiltInSkin look() { return collapsed && !style.keepsButtons() ? BuiltInSkin.CLEAR : style; }
 
     private boolean retro() { return style == BuiltInSkin.RETRO; }
 
@@ -246,6 +246,9 @@ final class PlayerView extends View {
 
     /** Whether the Retro body is on screen, so the buttons placed over it can match. */
     boolean retroBody() { return showControls && !usingSkin() && retro() && !collapsed; }
+
+    /** The skin whose body is on screen, or null when the app's buttons sit over the game. */
+    BuiltInSkin body() { return showControls && !usingSkin() && !collapsed ? style : null; }
 
     private boolean wide() { return getWidth() > getHeight() * 1.15f; }
 
@@ -620,10 +623,12 @@ final class PlayerView extends View {
         float w = getWidth(), h = getHeight(), radius = Ui.dp(getContext(), 22);
         paint.setColor(Color.WHITE);
         if (w > h * 1.15f) {
-            paint.setShader(new LinearGradient(0, 0, 0, h, theme.deckTop(), theme.deckBottom(), Shader.TileMode.CLAMP));
+            paint.setShader(new LinearGradient(0, 0, 0, h, style.deck(theme), null, Shader.TileMode.CLAMP));
             canvas.drawRoundRect(-radius, 0, display.left, h, radius, radius, paint);
             canvas.drawRoundRect(display.right, 0, w + radius, h, radius, radius, paint);
             paint.setShader(null);
+            decorate(canvas, new RectF(-radius, 0, display.left, h), new RectF(0, 0, display.left, h), radius);
+            decorate(canvas, new RectF(display.right, 0, w + radius, h), new RectF(display.right, 0, w, h), radius);
             if (retro()) {
                 float inset = Ui.dp(getContext(), 8), round = radius * .6f;
                 drawPanel(canvas, new RectF(inset, inset, display.left - inset, h - inset), round);
@@ -631,9 +636,10 @@ final class PlayerView extends View {
             }
         } else {
             float top = display.bottom;
-            paint.setShader(new LinearGradient(0, top, 0, h, theme.deckTop(), theme.deckBottom(), Shader.TileMode.CLAMP));
+            paint.setShader(new LinearGradient(0, top, 0, h, style.deck(theme), null, Shader.TileMode.CLAMP));
             canvas.drawRoundRect(0, top, w, h + radius, radius, radius, paint);
             paint.setShader(null);
+            decorate(canvas, new RectF(0, top, w, h + radius), new RectF(0, top, w, h), radius);
             if (theme.panel() != 0) {
                 float inset = Ui.dp(getContext(), 10);
                 if (retro()) {
@@ -647,6 +653,112 @@ final class PlayerView extends View {
             if (style == BuiltInSkin.CLASSIC && console == Console.GBC) drawSpeaker(canvas, w, h);
         }
         if (theme.well() != 0) drawWells(canvas);
+    }
+
+    /** Each body's own pattern, kept inside its rounded shape. {@code area} is the part that is on screen. */
+    private void decorate(Canvas canvas, RectF body, RectF area, float radius) {
+        float dp = getResources().getDisplayMetrics().density;
+        canvas.save();
+        Path outline = new Path();
+        outline.addRoundRect(body, radius, radius, Path.Direction.CW);
+        canvas.clipPath(outline);
+        switch (style) {
+            case DAWN -> {
+                // A rising sun, with bands of haze across it.
+                float sun = Math.min(area.width() * .42f, area.height() * .5f);
+                for (int ring = 3; ring >= 0; --ring) {
+                    paint.setColor(ring == 0 ? 0xb3ffdf8f : 0x1fffe0a0);
+                    canvas.drawCircle(area.centerX(), area.bottom, sun * (1 + ring * .28f), paint);
+                }
+                paint.setColor(0x66e5643f);
+                for (int band = 0; band < 5; ++band) {
+                    float y = area.bottom - sun * (.12f + band * .17f), half = sun * (.035f - band * .005f);
+                    canvas.drawRect(area.left, y - half, area.right, y + half, paint);
+                }
+            }
+            case NEON -> {
+                paint.setColor(0x1f5a6bff);
+                float step = 22 * dp;
+                for (float x = area.centerX() % step; x < area.right; x += step) {
+                    if (x > area.left) canvas.drawRect(x, area.top, x + dp, area.bottom, paint);
+                }
+                for (float y = area.top + step; y < area.bottom; y += step) canvas.drawRect(area.left, y, area.right, y + dp, paint);
+                glow(canvas, outline, 0xff8a4dff);
+            }
+            case ARCADE -> {
+                int[] stripes = {0xffe5262b, 0xfff57f17, 0xfff5b800};
+                float band = 11 * dp, lean = area.height() * .45f;
+                for (int i = 0; i < stripes.length; ++i) {
+                    float x = area.centerX() + (i - 1.5f) * band;
+                    Path stripe = new Path();
+                    stripe.moveTo(x + lean / 2, area.top);
+                    stripe.lineTo(x + lean / 2 + band, area.top);
+                    stripe.lineTo(x - lean / 2 + band, area.bottom);
+                    stripe.lineTo(x - lean / 2, area.bottom);
+                    stripe.close();
+                    paint.setColor(stripes[i]);
+                    canvas.drawPath(stripe, paint);
+                }
+            }
+            case WALNUT -> {
+                paint.setStyle(Paint.Style.STROKE);
+                float gap = 5 * dp;
+                int line = 0;
+                for (float y = area.top - gap * 3; y < area.bottom + gap * 3; y += gap, ++line) {
+                    Path grain = new Path();
+                    for (float x = area.left; x <= area.right + 12 * dp; x += 12 * dp) {
+                        float across = x / dp;
+                        float wave = (float) (Math.sin(across * .013 + line * .09) * 9 + Math.sin(across * .031 + line * .05) * 4) * dp;
+                        if (x == area.left) grain.moveTo(x, y + wave);
+                        else grain.lineTo(x, y + wave);
+                    }
+                    paint.setStrokeWidth((1 + line * 7 % 5 * .6f) * dp);
+                    paint.setColor(line % 4 == 1 ? 0x24ffd9a0 : 0x2e1c0b02);
+                    canvas.drawPath(grain, paint);
+                }
+                // A brass line just inside the edge.
+                paint.setStrokeWidth(1.5f * dp);
+                paint.setColor(0xffc99b4f);
+                float inset = 5 * dp;
+                canvas.drawRoundRect(area.left + inset, area.top + inset, area.right - inset, area.bottom - inset,
+                        radius - inset, radius - inset, paint);
+                paint.setStyle(Paint.Style.FILL);
+            }
+            case CANDY -> {
+                paint.setColor(0x80ffffff);
+                float step = 15 * dp;
+                int row = 0;
+                for (float y = area.top + step / 2; y < area.bottom; y += step, ++row) {
+                    for (float x = area.left + (row % 2 == 0 ? step / 2 : step * 1.5f); x < area.right; x += step * 2) {
+                        canvas.drawCircle(x, y, 2.6f * dp, paint);
+                    }
+                }
+            }
+            default -> {}
+        }
+        canvas.restore();
+    }
+
+    /** A bright line with a soft halo. */
+    private void glow(Canvas canvas, Path line, int color) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        for (int width : new int[]{11, 7, 4}) {
+            paint.setStrokeWidth(Ui.dp(getContext(), width));
+            paint.setColor(color & 0xffffff | 0x26000000);
+            canvas.drawPath(line, paint);
+        }
+        paint.setStrokeWidth(Ui.dp(getContext(), 2));
+        paint.setColor(color);
+        canvas.drawPath(line, paint);
+        paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** Neon's lit outline, which fills with light when pressed. */
+    private void drawTube(Canvas canvas, Path line, int color, boolean pressed) {
+        paint.setColor(pressed ? color & 0xffffff | 0x80000000 : 0xff0c0c16);
+        canvas.drawPath(line, paint);
+        glow(canvas, line, color);
     }
 
     /** Retro's recessed dark panel: a shaded upper lip and a light lower edge. */
@@ -773,11 +885,13 @@ final class PlayerView extends View {
             return;
         }
         if (control.id == ANALOG) {
-            drawKey(canvas, control.bounds, true, 0xff24222d, false);
+            boolean themed = look().keepsButtons() && !retro() && look() != BuiltInSkin.CLEAR;
+            drawKey(canvas, control.bounds, true, themed ? shade(theme.pad(), style == BuiltInSkin.NEON ? 1 : .8f) : 0xff24222d, false);
             float radius = control.bounds.width() * .27f;
             float x = control.bounds.centerX() + control.bounds.width() * .2f * touched.x() / 32767;
             float y = control.bounds.centerY() + control.bounds.height() * .2f * touched.y() / 32767;
-            drawKey(canvas, new RectF(x - radius, y - radius, x + radius, y + radius), true, 0xff6a667c, pressed);
+            drawKey(canvas, new RectF(x - radius, y - radius, x + radius, y + radius), true,
+                    themed ? look().face(console, A) : 0xff6a667c, pressed);
             return;
         }
         int color = control.round ? look().face(console, control.id) : theme.key();
@@ -793,7 +907,7 @@ final class PlayerView extends View {
         if (pressed) rect.inset(rect.width() * .035f, rect.height() * .035f);
         drawKey(canvas, rect, control.round, color, pressed);
         boolean small = !control.round || control.id < 0;
-        int ink = control.round ? look().faceInk(console)
+        int ink = style == BuiltInSkin.NEON ? Color.WHITE : control.round ? look().faceInk(console, control.id)
                 : retro() && collapsed ? Color.WHITE : theme.keyInk(); // Red is hard to read when see-through.
         label(canvas, control.label, rect.centerX(), rect.centerY(), rect.height() * (small ? .38f : .42f),
                 ink);
@@ -802,12 +916,22 @@ final class PlayerView extends View {
     /** A raised key: soft drop shadow, top-lit gradient and a thin highlight edge. */
     private void drawKey(Canvas canvas, RectF rect, boolean round, int color, boolean pressed) {
         float radius = round ? rect.width() / 2 : rect.height() / 2;
+        if (look() == BuiltInSkin.NEON) {
+            Path line = new Path();
+            line.addRoundRect(rect, radius, radius, Path.Direction.CW);
+            drawTube(canvas, line, color, pressed);
+            return;
+        }
+        if (look() == BuiltInSkin.ARCADE && round) {
+            drawDome(canvas, rect, color, pressed);
+            return;
+        }
         float lift = Ui.dp(getContext(), pressed ? 1 : 3);
         paint.setColor(0x66000000);
         canvas.drawRoundRect(rect.left, rect.top + lift, rect.right, rect.bottom + lift, radius, radius, paint);
         paint.setColor(Color.WHITE);
         paint.setShader(new LinearGradient(0, rect.top, 0, rect.bottom,
-                shade(color, pressed ? .8f : 1.22f), shade(color, pressed ? .65f : .82f), Shader.TileMode.CLAMP));
+                shade(color, pressed ? .8f : 1.22f), shade(color, pressed ? .65f : lowShade()), Shader.TileMode.CLAMP));
         canvas.drawRoundRect(rect, radius, radius, paint);
         paint.setShader(null);
         paint.setStyle(Paint.Style.STROKE);
@@ -815,6 +939,28 @@ final class PlayerView extends View {
         paint.setColor(0x33ffffff);
         canvas.drawRoundRect(rect, radius, radius, paint);
         paint.setStyle(Paint.Style.FILL);
+    }
+
+    /** How dark the lower edge of a raised part gets. Near-white plastic turns gray if shaded as much as the rest. */
+    private float lowShade() { return look() == BuiltInSkin.CANDY ? .93f : .81f; }
+
+    /** A glossy arcade button standing in a dark collar. */
+    private void drawDome(Canvas canvas, RectF rect, int color, boolean pressed) {
+        float x = rect.centerX(), y = rect.centerY(), radius = rect.width() / 2;
+        paint.setColor(0x66000000);
+        canvas.drawCircle(x, y + Ui.dp(getContext(), 3), radius, paint);
+        paint.setColor(shade(color, .42f));
+        canvas.drawCircle(x, y, radius, paint);
+        radius *= pressed ? .8f : .84f;
+        paint.setColor(Color.WHITE);
+        paint.setShader(new RadialGradient(x, y - radius * .35f, radius * 1.5f,
+                shade(color, pressed ? .95f : 1.2f), shade(color, pressed ? .55f : .7f), Shader.TileMode.CLAMP));
+        canvas.drawCircle(x, y, radius, paint);
+        paint.setShader(null);
+        if (!pressed) {
+            paint.setColor(0x4dffffff);
+            canvas.drawOval(x - radius * .6f, y - radius * .9f, x + radius * .6f, y - radius * .3f, paint);
+        }
     }
 
     private static int shade(int color, float factor) {
@@ -830,6 +976,37 @@ final class PlayerView extends View {
         Path across = new Path();
         across.addRoundRect(rect.left, rect.top + unit, rect.right, rect.bottom - unit, corner, corner, Path.Direction.CW);
         shape.op(across, Path.Op.UNION);
+        if (look() == BuiltInSkin.NEON) drawTube(canvas, shape, theme.pad(), false);
+        else drawRaisedPad(canvas, rect);
+        // Arrow heads, in the order UP, DOWN, LEFT, RIGHT.
+        for (int i = 0; i < 4; ++i) {
+            canvas.save();
+            canvas.rotate(new float[]{0, 180, 270, 90}[i], rect.centerX(), rect.centerY());
+            float tip = rect.top + unit * .28f, base = tip + unit * .32f;
+            shape.rewind();
+            shape.moveTo(rect.centerX(), tip);
+            shape.lineTo(rect.centerX() + unit * .22f, base);
+            shape.lineTo(rect.centerX() - unit * .22f, base);
+            shape.close();
+            paint.setColor((buttons & (1 << (UP + i))) != 0 ? pressedArrow() : theme.arrow());
+            canvas.drawPath(shape, paint);
+            canvas.restore();
+        }
+        paint.setColor(style == BuiltInSkin.CANDY && !collapsed ? 0x1f8a3d78 : 0x40000000);
+        canvas.drawCircle(rect.centerX(), rect.centerY(), unit * .3f, paint);
+    }
+
+    /** Must stand out from the arrow's resting color as well as from the pad. */
+    private int pressedArrow() {
+        return switch (look()) {
+            case DAWN, WALNUT, ARCADE -> Color.WHITE;
+            case NEON, CANDY -> 0xffff2e88;
+            default -> console.accent;
+        };
+    }
+
+    /** The body of the pad, from the outline in {@link #shape}. */
+    private void drawRaisedPad(Canvas canvas, RectF rect) {
         float lift = Ui.dp(getContext(), 3);
         canvas.save();
         canvas.translate(0, lift);
@@ -845,7 +1022,7 @@ final class PlayerView extends View {
             paint.setStyle(Paint.Style.FILL);
         }
         paint.setColor(Color.WHITE);
-        paint.setShader(new LinearGradient(0, rect.top, 0, rect.bottom, shade(theme.pad(), 1.2f), shade(theme.pad(), .8f), Shader.TileMode.CLAMP));
+        paint.setShader(new LinearGradient(0, rect.top, 0, rect.bottom, shade(theme.pad(), 1.2f), shade(theme.pad(), lowShade()), Shader.TileMode.CLAMP));
         canvas.drawPath(shape, paint);
         paint.setShader(null);
         paint.setStyle(Paint.Style.STROKE);
@@ -853,22 +1030,6 @@ final class PlayerView extends View {
         paint.setColor(0x33ffffff);
         canvas.drawPath(shape, paint);
         paint.setStyle(Paint.Style.FILL);
-        // Arrow heads, in the order UP, DOWN, LEFT, RIGHT.
-        for (int i = 0; i < 4; ++i) {
-            canvas.save();
-            canvas.rotate(new float[]{0, 180, 270, 90}[i], rect.centerX(), rect.centerY());
-            float tip = rect.top + unit * .28f, base = tip + unit * .32f;
-            shape.rewind();
-            shape.moveTo(rect.centerX(), tip);
-            shape.lineTo(rect.centerX() + unit * .22f, base);
-            shape.lineTo(rect.centerX() - unit * .22f, base);
-            shape.close();
-            paint.setColor((buttons & (1 << (UP + i))) != 0 ? console.accent : theme.arrow());
-            canvas.drawPath(shape, paint);
-            canvas.restore();
-        }
-        paint.setColor(0x40000000);
-        canvas.drawCircle(rect.centerX(), rect.centerY(), unit * .3f, paint);
     }
 
     private void label(Canvas canvas, String content, float x, float y, float size, int color) {
