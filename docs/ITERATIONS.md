@@ -78,6 +78,11 @@ The port built cleanly and ran games for all seven systems, but it looked basic 
 - A small DS program that marks where it is touched was used to measure taps.
 - Also fixed a thin line from the bottom screen at the lower edge of the top one.
 
+### 19. 3DS speed test (15 Dec)
+- **Request:** can EOS run 3DS games? Agreed to measure speed on a real phone before adding anything.
+- Built a separate app in `tools/3ds-test` around Azahar's official Android core. EOS itself is unchanged.
+- It runs a homebrew program on the virtual phone. Real games, sound and real speed are not tested yet.
+
 ### 20. Cartridge clock (15 Dec)
 - **Report:** the clock in Pokemon games did not work.
 - **Cause:** EOS saved only save RAM. Gambatte keeps the Game Boy Color clock in a separate block, which was never stored, so it restarted at every launch. VBA-M enables the GBA clock only for game codes it knows, so hacks had none.

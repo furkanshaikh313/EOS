@@ -9,6 +9,7 @@ app/                    the Android app
   src/main/jniLibs/     downloaded cores, not in Git
 legacy/ios/             Delta's original iOS source, for reference only
 tools/                  build, core download and test scripts
+  3ds-test/             separate app that measures 3DS speed; not part of EOS
 docs/                   these documents
 ```
 
