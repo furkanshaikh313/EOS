@@ -78,6 +78,11 @@ The port built cleanly and ran games for all seven systems, but it looked basic 
 - A small DS program that marks where it is touched was used to measure taps.
 - Also fixed a thin line from the bottom screen at the lower edge of the top one.
 
+### 19. 3DS speed test (15 Dec)
+- **Request:** can EOS run 3DS games? Agreed to measure speed on a real phone before adding anything.
+- Built a separate app in `tools/3ds-test` around Azahar's official Android core. EOS itself is unchanged.
+- It runs a homebrew program on the virtual phone. Real games, sound and real speed are not tested yet.
+
 ## Lessons
 
 - Test what the player experiences: measure the sound, look at the screen.
