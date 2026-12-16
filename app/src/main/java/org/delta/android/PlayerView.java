@@ -19,6 +19,7 @@ import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 import java.util.ArrayList;
 
@@ -66,6 +67,11 @@ final class PlayerView extends View {
     private MenuPlacement menuPlacement;
     private Runnable teamRequested;
     private Runnable fastRequested;
+    /** Told where the FF key is when it is held down; null when holding it does nothing special. */
+    private java.util.function.Consumer<RectF> fastHeld;
+    /** The finger that held FF long enough, so that lifting it does not also switch fast forward; -1 for none. */
+    private int fastFinger = -1;
+    private final Runnable fastHold = this::holdFast;
     private boolean fastOn;
     private boolean docked;
     private final RectF dock = new RectF();
@@ -104,7 +110,7 @@ final class PlayerView extends View {
 
     /**
      * Docks the companion between the picture and the buttons, in portrait with the built-in controller,
-     * with the picture at the top. On DS it takes the bottom screen's place until it is closed again.
+     * with the picture at the top. On DS and 3DS it takes the bottom screen's place until it is closed again.
      */
     void docked(boolean on) {
         if (docked == on) return;
@@ -120,6 +126,20 @@ final class PlayerView extends View {
     void fastButton(Runnable requested) {
         fastRequested = requested;
         relayout();
+    }
+
+    /** Runs [held] with the FF key's place when a finger rests on it. */
+    void fastHeld(java.util.function.Consumer<RectF> held) { fastHeld = held; }
+
+    private void holdFast() {
+        for (int i = 0; i < fingers.size(); ++i) {
+            Control control = fingers.valueAt(i).control;
+            if (control == null || control.id != FAST) continue;
+            fastFinger = fingers.keyAt(i);
+            if (haptics) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            fastHeld.accept(new RectF(control.bounds));
+            return;
+        }
     }
 
     void fast(boolean on) {
@@ -367,6 +387,8 @@ final class PlayerView extends View {
     private boolean usingSkin() { return showControls && !collapsed && !topOnly && skin != null; }
 
     void clearTouches() {
+        removeCallbacks(fastHold);
+        fastFinger = -1;
         fingers.clear();
         skinFingers.clear();
         invalidate();
@@ -490,10 +512,15 @@ final class PlayerView extends View {
         inputChanged.run();
     }
 
-    private void relayout() {
+    /** Places everything again, and tells everyone who asked where it went. */
+    void relayout() {
         synchronized (frameLock) {
             layoutControls();
             fitPicture();
+            if (console == Console.N3DS && docked && canDock() && !picture.isEmpty()) {
+                // Both screens are one picture there, so the companion covers its lower half, the touch screen.
+                dock.set(0, picture.centerY(), getWidth(), panelTop);
+            }
             present();
         }
         placeMenu();
@@ -813,7 +840,9 @@ final class PlayerView extends View {
         add(SELECT, "Select", right - 39 * dp, bottom - row / 2, 70 * dp, row, false);
         add(START, "Start", right + 39 * dp, bottom - row / 2, 70 * dp, row, false);
         float begin = middle + stick / 2, end = right - size * 1.24f - well, wide = Math.min(56 * dp, end - begin - gap * 2);
-        if (fastRequested != null) add(FAST, "FF", (begin + end) / 2, center, wide, 32 * dp, false);
+        float apart = fastRequested == null || teamRequested == null ? 0 : 23 * dp;
+        if (fastRequested != null) add(FAST, "FF", (begin + end) / 2, center - apart, wide, 32 * dp, false);
+        if (teamRequested != null) add(TEAM, docked && !collapsed ? "Game" : "EOS", (begin + end) / 2, center + apart, wide, 32 * dp, false);
     }
 
     /** 3DS held sideways, in the two side panels, below Pause and the tab. */
@@ -828,7 +857,9 @@ final class PlayerView extends View {
         add(ANALOG, "", left, from + stick / 2, stick, stick, true);
         add(DIRECTION, "", left, to - well - pad / 2, pad, pad, false);
         placeFaces(right, (from + to) / 2, Math.min(56 * dp, Math.min(side / 2.6f, room / 2.6f)));
-        add(SELECT, "Select", left, last, 76 * dp, row, false);
+        add(SELECT, "Select", teamRequested == null ? left : left - (key + gap) / 2, last,
+                teamRequested == null ? 76 * dp : Math.min(key, 70 * dp), row, false);
+        if (teamRequested != null) add(TEAM, "EOS", left + (key + gap) / 2, last, Math.min(key, 60 * dp), row, false);
         if (fastRequested != null) add(FAST, "FF", right - (key + gap) / 2, last, Math.min(key, 60 * dp), row, false);
         add(START, "Start", fastRequested == null ? right : right + (key + gap) / 2, last, Math.min(key, 70 * dp), row, false);
     }
@@ -1341,6 +1372,10 @@ final class PlayerView extends View {
                     || !upperOnly() && picture.contains(x, y) && y >= picture.centerY());
             fingers.put(id, new Finger(control, x, y, screen));
             if (control != null && haptics) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (control != null && control.id == FAST && fastHeld != null) {
+                removeCallbacks(fastHold);
+                postDelayed(fastHold, ViewConfiguration.getLongPressTimeout());
+            }
         } else if (action == MotionEvent.ACTION_MOVE) {
             for (int i = 0; i < event.getPointerCount(); ++i) {
                 int pointer = event.getPointerId(i);
@@ -1363,12 +1398,12 @@ final class PlayerView extends View {
                 teamRequested.run();
             }
             if (finger != null && finger.control != null && finger.control.id == FAST && fastRequested != null) {
-                fastRequested.run();
+                removeCallbacks(fastHold);
+                if (id != fastFinger) fastRequested.run();
             }
+            if (id == fastFinger) fastFinger = -1;
             if (action == MotionEvent.ACTION_UP) performClick();
-        } else if (action == MotionEvent.ACTION_CANCEL) {
-            fingers.clear();
-        }
+        } else if (action == MotionEvent.ACTION_CANCEL) clearTouches();
         inputChanged.run();
         invalidate();
         return true;

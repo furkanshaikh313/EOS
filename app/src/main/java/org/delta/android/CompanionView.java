@@ -57,7 +57,7 @@ final class CompanionView extends LinearLayout {
             Map.entry("Bug", 0xff91a119), Map.entry("Ghost", 0xff704170), Map.entry("Steel", 0xff60a1b8),
             Map.entry("Fire", 0xffe62829), Map.entry("Water", 0xff2980ef), Map.entry("Grass", 0xff3fa129),
             Map.entry("Electric", 0xfffac000), Map.entry("Psychic", 0xffef4179), Map.entry("Ice", 0xff3dcef3),
-            Map.entry("Dragon", 0xff5060e1), Map.entry("Dark", 0xff624d4e));
+            Map.entry("Dragon", 0xff5060e1), Map.entry("Dark", 0xff624d4e), Map.entry("Fairy", 0xffef70ef));
 
     /** Dex icons are cut from the ROM off the main thread, one at a time. */
     private static final ExecutorService ICONS = Executors.newSingleThreadExecutor(task -> {
@@ -138,6 +138,36 @@ final class CompanionView extends LinearLayout {
         tabs.setOrientation(HORIZONTAL);
         addView(tabs, new LayoutParams(-1, dp(40)));
         update(GameInfo.noTeam());
+    }
+
+    /**
+     * The companion over the whole screen, to show at once, starting with [team]. [read] fetches what a tab needs
+     * and hands it over; [closed] runs when the player leaves it.
+     */
+    static android.app.Dialog window(Context context, GameInfo info, android.content.SharedPreferences store, GameInfo.Team team,
+                                     java.util.function.BiConsumer<Set<GameInfo.Part>, Consumer<GameInfo.Team>> read, Runnable closed) {
+        android.app.Dialog window = new android.app.Dialog(context, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen);
+        CompanionView view = new CompanionView(context, info, store, () -> {
+            window.dismiss();
+            closed.run();
+        });
+        view.onNeed(parts -> read.accept(parts, view::update));
+        view.update(team);
+        int base = Ui.dp(context, 8);
+        // Clear of the status and navigation bars, which the full-screen window may draw over.
+        view.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = 0, bottom = 0;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
+                top = bars.top;
+                bottom = bars.bottom;
+            }
+            v.setPadding(base, base + top, base, base + bottom);
+            return insets;
+        });
+        window.setContentView(view);
+        window.setOnCancelListener(d -> closed.run());
+        return window;
     }
 
     /** Called with the parts the open tab needs whenever it changes, so the host can read them now. */
@@ -795,7 +825,7 @@ final class CompanionView extends LinearLayout {
         int across = low() ? 10 : 6;
         int rows = Math.max(30 / across, (members.size() + across - 1) / across);
         int free = room() - bar - dp(10) - dp(12) - dp(4) * (rows - 1);
-        int cellHeight = Math.max(dp(28), Math.min(dp(56), free / rows));
+        int cellHeight = Math.max(dp(low() ? 22 : 28), Math.min(dp(56), free / rows));
         for (int r = 0; r < rows; ++r) {
             LinearLayout line = new LinearLayout(getContext());
             line.setOrientation(HORIZONTAL);
@@ -1379,22 +1409,31 @@ final class CompanionView extends LinearLayout {
 
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
             int width = MeasureSpec.getSize(widthSpec);
-            int size = Math.min(width / perRow(), Ui.dp(getContext(), 34));
             int rows = (total + perRow() - 1) / perRow();
-            setMeasuredDimension(width, size * rows);
+            setMeasuredDimension(width, tall(Math.min(width / perRow(), Ui.dp(getContext(), 34))) * rows);
+        }
+
+        /** A row's height for badges [size] wide: more for art taller than wide, as far as a full-size badge. */
+        private int tall(int size) {
+            if (art.isEmpty() || art.get(0).getHeight() <= art.get(0).getWidth()) return size;
+            return Math.max(size, Math.min(size * art.get(0).getHeight() / art.get(0).getWidth(), Ui.dp(getContext(), 34)));
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            int across = perRow(), size = Math.min(getWidth() / across, Ui.dp(getContext(), 34));
+            int across = perRow(), size = Math.min(getWidth() / across, Ui.dp(getContext(), 34)), tall = tall(size);
             float gap = across > 1 ? (getWidth() - size * across) / (float) (across - 1) : 0;
             for (int i = 0; i < total; ++i) {
-                int x = Math.round((i % across) * (size + gap)), y = (i / across) * size;
+                int x = Math.round((i % across) * (size + gap)), y = (i / across) * tall;
                 boolean got = i < earned;
                 int inset = Math.max(1, size / 10);
-                place.set(x + inset, y + inset, x + size - inset, y + size - inset);
+                place.set(x + inset, y + inset, x + size - inset, y + tall - inset);
                 if (i < art.size()) {
+                    // Kept in proportion in its space.
+                    Bitmap badge = art.get(i);
+                    float fit = Math.min(place.width() / (float) badge.getWidth(), place.height() / (float) badge.getHeight());
+                    place.inset(Math.round((place.width() - badge.getWidth() * fit) / 2), Math.round((place.height() - badge.getHeight() * fit) / 2));
                     paint.setAlpha(got ? 255 : 60);
-                    canvas.drawBitmap(art.get(i), null, place, paint);
+                    canvas.drawBitmap(badge, null, place, paint);
                     paint.setAlpha(255);
                 } else {
                     paint.setAntiAlias(true);

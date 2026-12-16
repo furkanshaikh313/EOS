@@ -31,7 +31,7 @@ public final class ThreeDs {
     }
 
     private static final boolean LOADED = load();
-    private static boolean opened;
+    private static volatile boolean opened;
 
     private ThreeDs() {}
 
@@ -112,6 +112,23 @@ public final class ThreeDs {
     /** Why the game stopped by itself, or null. */
     public static String failure() { return LOADED ? nativeFailure() : null; }
 
+    /**
+     * Looks for byte strings in the running console's memory. This reads all of it, so call it away from the main
+     * thread and not often.
+     *
+     * @param wanted each at least 4 bytes long and not starting with 4 zeros; in memory they must start on a multiple of 4
+     * @param most   how many places to report for each
+     * @return pairs of a number in {@code wanted} and an address for {@link #read}
+     */
+    public static long[] find(byte[][] wanted, int most) {
+        return LOADED && opened ? nativeFind(wanted, most) : new long[0];
+    }
+
+    /** Copies from the running console's memory, or null when there is nothing at that address any more. Any thread. */
+    public static byte[] read(long address, int size) {
+        return LOADED && opened ? nativeRead(address, size) : null;
+    }
+
     /** Saves and closes the game, waiting until it has. End the process after this. */
     public static void close() {
         if (LOADED) nativeClose();
@@ -177,5 +194,7 @@ public final class ThreeDs {
     private static native void nativeMute(boolean value);
     private static native float[] nativeStats();
     private static native String nativeFailure();
+    private static native long[] nativeFind(byte[][] wanted, int most);
+    private static native byte[] nativeRead(long address, int size);
     private static native void nativeClose();
 }

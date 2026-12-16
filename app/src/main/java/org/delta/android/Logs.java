@@ -93,7 +93,7 @@ final class Logs {
                         Toast.makeText(context, "Could not prepare the logs.", Toast.LENGTH_SHORT).show());
                 return;
             }
-            Uri uri = Uri.parse("content://" + LogProvider.AUTHORITY + "/" + LogProvider.NAME);
+            Uri uri = Uri.parse("content://" + context.getPackageName() + ".logs/" + LogProvider.NAME);
             Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(Intent.EXTRA_SUBJECT, "EOS logs").putExtra(Intent.EXTRA_STREAM, uri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -121,6 +121,9 @@ final class Logs {
         }
         text.append("Phone ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(", Android ")
                 .append(Build.VERSION.RELEASE).append(", ").append(String.join("/", Build.SUPPORTED_ABIS)).append('\n');
+        android.util.DisplayMetrics screen = context.getResources().getDisplayMetrics();
+        text.append("Screen ").append(screen.widthPixels).append('x').append(screen.heightPixels).append(", density ")
+                .append(screen.density).append('\n');
         appendExits(context, text);
         File[] files = directory(context).listFiles();
         if (files != null) {

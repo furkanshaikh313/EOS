@@ -73,7 +73,10 @@ Audio: game peak 16785, speed 99%, dropouts 2, played 163400, media volume 5/15,
 | Guide | FireRed and Platinum, on saves that had beaten the league |
 | Nuzlocke | Platinum: starting a run, a first encounter noted, and marked missed after running |
 | Companion and FF sideways | Platinum (two screens, one screen, touch panel) and the FireRed controls |
+| Speed box on FF | FireRed and Platinum upright, FireRed sideways: opening, every speed on DS, four on GBA, and closing by touching elsewhere |
 | 3DS | A homebrew program with compatibility graphics: both screens, touch, B, fast forward, collapse, Classic and Retro, both orientations, Home and return, leaving and reopening three times |
+| 3DS companion | Ultra Sun on the virtual phone, upright: all five tabs, a boxed member's details, opening and closing. Not sideways. X and Omega Ruby only on a PC, without a save: icons, place names and badges. Region maps and guide on a PC for those two and Ultra Sun; battles only with a made-up memory |
+| Companion in Black 2 | Only on a PC, without a save: icons, names, guide teams, badges and map points |
 | 3DS imports | Zips: good, repeated, 367 MB, damaged, cut short, locked, `.cia`, no game; an encrypted game gives a warning |
 | 3DS saves in a backup | Made-up save files: both conflict choices, and a restore after deleting everything. A backup without 3DS data also restores every save |
 | 1.5 next to 1.4.5 | Same picture and controls on the seven older systems upright, and the same controls on DS, SNES, GBA, N64 and Game Boy sideways |

@@ -13,7 +13,7 @@ import java.io.FileNotFoundException;
 
 /** Lends the prepared log report, and nothing else, to the app it is shared with. */
 public final class LogProvider extends ContentProvider {
-    static final String AUTHORITY = "org.delta.android.logs", NAME = "eos-log.txt";
+    static final String NAME = "eos-log.txt";
 
     @Override public boolean onCreate() { return true; }
 

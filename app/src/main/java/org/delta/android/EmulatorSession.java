@@ -68,6 +68,8 @@ final class EmulatorSession {
     private volatile boolean playing;
     private volatile double fps = 60;
     private volatile float speed = 3;
+    private long fastSince;
+    private int fastSteps;
     private double owedSteps;
     private long lastBattery;
     private int sampleRate;
@@ -191,39 +193,7 @@ final class EmulatorSession {
     void team(GameInfo info, java.util.Set<GameInfo.Part> parts, Consumer<GameInfo.Team> done) {
         WORKER.execute(() -> {
             if (!opened || closed) return;
-            GameInfo.Memory memory = this::readMemory;
-            GameInfo.Team read = info.team(memory);
-            try {
-                read = read.with(info.trainer(memory));
-            } catch (RuntimeException error) {
-                Logs.w("Could not read the player's details", error);
-            }
-            try {
-                read = read.withBattle(info.battle(memory));
-            } catch (RuntimeException error) {
-                Logs.w("Could not read the battle", error);
-            }
-            try {
-                if (parts.contains(GameInfo.Part.BAG)) read = read.withBag(info.bag(memory));
-            } catch (RuntimeException error) {
-                Logs.w("Could not read the bag", error);
-            }
-            try {
-                if (parts.contains(GameInfo.Part.DEX)) read = read.withDex(info.dex(memory));
-            } catch (RuntimeException error) {
-                Logs.w("Could not read the dex", error);
-            }
-            try {
-                if (parts.contains(GameInfo.Part.BOXES)) read = read.withBoxes(info.boxes(memory));
-            } catch (RuntimeException error) {
-                Logs.w("Could not read the boxes", error);
-            }
-            try {
-                if (parts.contains(GameInfo.Part.GUIDE)) read = read.withGuide(info.guide(memory));
-            } catch (RuntimeException error) {
-                Logs.w("Could not read the guide", error);
-            }
-            GameInfo.Team team = read;
+            GameInfo.Team team = info.read(this::readMemory, parts);
             main.post(() -> { if (!closed) done.accept(team); });
         });
     }
@@ -351,6 +321,7 @@ final class EmulatorSession {
             }
             // When the device cannot reach the chosen speed, still show a picture and read input regularly.
             long deadline = System.nanoTime() + (accelerated ? TimeUnit.MILLISECONDS.toNanos(25) : Long.MAX_VALUE / 2);
+            int done = 0;
             for (int i = 0; i < steps; ++i) {
                 boolean last = i == steps - 1 || System.nanoTime() >= deadline;
                 if (!step(controls.buttons(), controls.x(), controls.y(), controls.cx(), controls.cy(),
@@ -358,8 +329,11 @@ final class EmulatorSession {
                         !accelerated && !muted, last)) {
                     throw new IOException("The emulation core stopped.");
                 }
+                ++done;
                 if (last) break;
             }
+            if (accelerated) logSpeed(done);
+            else fastSince = 0;
             hasPlayed = true;
             dirty = true;
             long now = System.nanoTime();
@@ -371,6 +345,22 @@ final class EmulatorSession {
         } catch (IOException | RuntimeException error) {
             fail(error);
         }
+    }
+
+    /** Every five seconds, how fast the game really runs: a phone can be too slow for the chosen speed. */
+    private void logSpeed(int steps) {
+        long now = System.nanoTime();
+        if (fastSince == 0) {
+            fastSince = now;
+            fastSteps = 0;
+            return;
+        }
+        fastSteps += steps;
+        double seconds = (now - fastSince) / 1e9;
+        if (seconds < 5) return;
+        Logs.i(String.format(java.util.Locale.ROOT, "Fast forward: chosen %.1fx, reached %.1fx", speed, fastSteps / seconds / fps));
+        fastSince = now;
+        fastSteps = 0;
     }
 
     private void updateFrameRate() {

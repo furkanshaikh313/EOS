@@ -13,9 +13,9 @@
 - NES, SNES, N64, Game Boy / Color, GBA, DS and Genesis
 - Touch controls, physical controllers and keyboards, with button remapping
 - Hold buttons, touch feedback, GBA motion controls
-- **3DS** (new, early): both screens, touch, circle pad, ZL and ZR, fast forward, built-in skins, and compatibility graphics for phones that show a black picture. Needs a 64-bit ARM phone with OpenGL ES 3.2 and decrypted games. No save states, cheats, microphone, C-stick, imported skins or button remapping there yet
+- **3DS** (new, early): both screens, touch, circle pad, ZL and ZR, fast forward, built-in skins, and compatibility graphics for phones that show a black picture. Needs a 64-bit ARM phone with OpenGL ES 3.2 and decrypted games. The companion reads X and Y to Ultra Sun and Ultra Moon (only Ultra Sun is tested in the app). No save states, cheats, microphone, C-stick, imported skins or button remapping there yet
 - DS touch screen, simulated or real microphone, one-screen mode, and a touch panel beside the big top screen
-- Fast forward at 1.5×, 2×, 3×, 4× or 8×, remembered per console, with an **FF** button on the controller (not on N64 or imported skins)
+- Fast forward from 1.5× to 9×, remembered per console, with an **FF** button on the controller (not on N64 or imported skins). Hold FF to pick 3×, 5×, 6×, 7×, 8× or 9×. A phone that is too slow for the chosen speed runs as fast as it can. On 3DS, FF always runs as fast as the phone can
 - Screenshots, optional video smoothing
 
 **Saves**
@@ -39,7 +39,7 @@
   - Home: the team, the region map and the trainer card at a glance
   - Party: each member's icon from your own cartridge, name, level, gender, status and an HP bar that turns yellow then red; tap one for its types and moves, with the PP left out of each move's most (PP Ups counted)
   - Dex: seen and caught counts and a list by national or regional number, filtered to caught, seen or missing
-  - Map: the game's own region map with your icon on your area (every supported game except Black, White and their sequels; only FireRed and Platinum are tested), and your name, badges in the game's own art, money and play time
+  - Map: the game's own region map with your icon on your area (every supported game; FireRed, Platinum, HeartGold and Black are tested, and those of Black 2 and the 3DS games have only been drawn on a PC), and your name, badges in the game's own art, money and play time
   - Bag: each pocket and its items with counts
   - Boxes (under More): every PC box, with icons; tap one for its details
   - Guide (under More): the gym leaders and the league with their teams, ticked as you beat them
