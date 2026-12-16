@@ -27,7 +27,9 @@ The app uses a dark purple base with soft text. Each console has its own accent 
 
 - Pause (76 dp) and the tab (44 dp) sit 10 dp apart as a centered pair upright, and L and R keep 12 dp clear of them.
 - On SNES and DS the four face buttons are 8% smaller than the standard button and spread wider, so they neither touch nor reach R.
-- Upright, Mic sits midway between the D-pad and Y, with the screens button below it.
+- Upright, Mic sits midway between the D-pad and Y, with the screens button below it. In games with Game info the **EOS** button takes that place (on DS, Mic's), and opens the companion screen, with **FF** above it.
+- GBA and DS upright, with the panel open, use three separate rows (shoulders, play buttons, Select and Start), so nothing touches.
+- Sideways, the bottom keys are matching pairs: Select and EOS on the left, FF and Start on the right.
 
 ## Skins
 
@@ -71,6 +73,12 @@ Skins use Delta's format: a ZIP with `info.json` and PNG or PDF artwork, for pho
 ## Icon
 
 A sun with the shape of an **E** cut from it and a round button as the dot, on deep purple. An earlier version, a sunrise with D-pad arrows, was rejected and redrawn. A one-color version exists for themed icons.
+
+## Game-specific features
+
+EOS stays a general game player. Features for particular games use neutral names (**Game info**, **EOS**, **Party**, **Map**), appear only when EOS recognises a supported game, and are never announced with franchise or console brands. Text shown inside them, such as names, is read from the player's own game.
+
+The companion follows the clean split layout the owner liked in PokeDaisy, in EOS's own colours: the game on top, the companion under it, the controller below. Rounded cards on EOS's dark background, a header bar in EOS's lavender accent with the place, money and play time, and a tab bar. The games' all-capitals names are shown in ordinary case (short forms such as PP and TM01 keep their capitals). It uses no franchise symbols (icons sit on a plain disc in their first type's colour); the only game art is what it reads from the player's ROM: icons, badges and region maps.
 
 ## Wording
 

@@ -68,13 +68,22 @@ Audio: game peak 16785, speed 99%, dropouts 2, played 163400, media volume 5/15,
 | Saves-only backup, then importing the game | Saves attached to the game |
 | Uninstall with "Keep app data" | Yes, on the emulator; phone makers may differ |
 
+| Companion in Platinum | Place, play time and map marker stay live while walking and through battles; the bottom screen returns for a wild battle and the companion comes back after running |
+| Battle tab | Platinum, three wild battles: name, level, types, HP and moves |
+| Guide | FireRed and Platinum, on saves that had beaten the league |
+| Nuzlocke | Platinum: starting a run, a first encounter noted, and marked missed after running |
+| Companion and FF sideways | Platinum (two screens, one screen, touch panel) and the FireRed controls |
+
 ## Not verified
 
+- Game info and the EOS button: checked on an Android 15 emulator with the owner's saves. FireRed (US 1.0): "No team yet" before the starter; a team of three with icons, gender, level and HP; Map: Indigo Plateau (the game's region map with the player's head on it), the trainer name, 8/8 badges, money and 39:24, as on the game's Continue screen. Platinum (US): all six members with the right nicknames, species, types, gender, HP, moves and icons; PP against each move's base (Flamethrower 15, Blast Burn 5) and a used move in FireRed (String Shot 36/40); Map: Survival Area (as the game shows), the trainer name, 8/8 badges, money and play time. The EOS button replaces Mic in Platinum and sits between the pad and B in FireRed; it pauses, and the close box resumes. Not yet run: Diamond, Pearl, HeartGold, SoulSilver, the Game Boy games, the other GBA games, an egg, a fainted or poisoned member, a full team on GBA or Game Boy, a hack that moved its memory, and Ruby or Sapphire names found without a header
+- Docked companion: checked on the same emulator in portrait. FireRed: the game full width on top, the companion between it and the controller, refreshing live (play time ticked on its own); the EOS button hides it and gives the full-size layout back. Bag matched the save (Escape Rope x3, Elixir x1, Rare Candy x13 and the rest); Dex 214 seen, 153 caught of 386, the same as PokeDaisy showed; Boxes: Box 1 full with icons; badges in the game's own (grey) trainer-card art. Platinum: the Sinnoh map with the marker at Survival Area, all bag pockets, Box 1 with 30. Not yet run: a live battle in FireRed, a trainer or double battle in Platinum, a Nuzlocke catch or faint, the Gen 5 games, Emerald, Ruby, Sapphire, Diamond, Pearl, HeartGold, SoulSilver and the Game Boy games (written from public sources, no ROMs to test with), and a real phone
+- The cartridge clock (built but not yet run): a GBC clock game keeping its time across relaunches, a GBA hack showing the clock, a save with an appended clock, and the clock in a backup
 - N64 sound
 - Backups on a real phone, between two phones, to cloud folders, or with very large libraries
 - The sound fix on a real phone
 - DS touch in the two-screen view while the panel is collapsed
-- The DS touch panel in a real game or on a real phone
+- The DS touch panel on a real phone
 - Tablets, Chromebooks, and a range of real phones
 - CheatBase results for a recognised commercial game, and cheats on consoles other than SNES
 - The one-color themed icon

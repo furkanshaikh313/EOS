@@ -104,6 +104,7 @@ final class GameStore extends SQLiteOpenHelper {
     File systemDirectory() { return directory("system"); }
     File saveDirectory(Game game) { return directory("saves/" + game.id()); }
     File battery(Game game) { return new File(saveDirectory(game), "battery.sav"); }
+    File clock(Game game) { return new File(saveDirectory(game), "clock.rtc"); }
     File state(Game game, String slot) { return new File(saveDirectory(game), game.console().core + "-" + slot + ".state"); }
     File thumbnail(Game game, String slot) { return new File(saveDirectory(game), game.console().core + "-" + slot + ".png"); }
 

@@ -44,7 +44,7 @@ final class Backup {
     private static final long MAX_MANIFEST = 16L * 1024 * 1024, SPARE_SPACE = 64L * 1024 * 1024;
     private static final String ID = "[0-9a-f]{40}", NAME = "[A-Za-z0-9][A-Za-z0-9_-]*";
     // Only these are copied, in either direction. The rest can be rebuilt by the app.
-    private static final String ALLOWED = "saves/" + ID + "/" + NAME + "\\.(sav|state|png)"
+    private static final String ALLOWED = "saves/" + ID + "/" + NAME + "\\.(sav|state|png|rtc)"
             + "|covers/" + ID + "\\.custom"
             + "|skins/[A-Z0-9]+/(" + NAME + "\\.deltaskin|choice\\.txt)"
             + "|skin-[A-Z0-9]+\\.deltaskin"
@@ -304,6 +304,9 @@ final class Backup {
 
     private static boolean isProgress(File file) { return file.getName().equals("battery.sav") || isAuto(file); }
 
+    /** The cartridge clock belongs to its in-game save, but alone it is not progress worth asking about. */
+    private static boolean isClock(File file) { return file.getName().equals("clock.rtc"); }
+
     /** Whether both sides have progress, and it is not the same progress. */
     private boolean conflicts(File from) throws IOException {
         File to = live(from);
@@ -351,16 +354,18 @@ final class Backup {
                 if (isAuto(file)) {
                     Files.deleteIfExists(picture(file).toPath());
                     Files.delete(file.toPath());
-                } else if (isProgress(file) && !preferBackup) Files.delete(file.toPath());
+                } else if ((isProgress(file) || isClock(file)) && !preferBackup) Files.delete(file.toPath());
             }
         }
+        // Read before the loop moves it: the clock follows the backup's in-game save, not its own.
+        boolean incomingSave = new File(from, "battery.sav").isFile();
         for (File file : children(from)) {
             String name = file.getName();
             File target = new File(to, name);
             if (name.endsWith(".png")) continue; // Pictures travel with their save.
             if (!name.endsWith(".state")) {
-                if (!target.exists() || isProgress(file)) {
-                    if (!same(file, target)) ++added;
+                if (!target.exists() || isProgress(file) || isClock(file) && incomingSave) {
+                    if (!same(file, target) && !isClock(file)) ++added;
                     move(file, target);
                 }
                 continue;

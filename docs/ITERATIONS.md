@@ -83,6 +83,27 @@ The port built cleanly and ran games for all seven systems, but it looked basic 
 - Built a separate app in `tools/3ds-test` around Azahar's official Android core. EOS itself is unchanged.
 - It runs a homebrew program on the virtual phone. Real games, sound and real speed are not tested yet.
 
+### 20. Cartridge clock (15 Dec)
+- **Report:** the clock in Pokemon games did not work.
+- **Cause:** EOS saved only save RAM. Gambatte keeps the Game Boy Color clock in a separate block, which was never stored, so it restarted at every launch. VBA-M enables the GBA clock only for game codes it knows, so hacks had none.
+- **Fix:** store the clock as `clock.rtc` beside the in-game save and include it in backups; force the GBA clock for the third-generation Pokemon codes; accept Game Boy saves with an appended clock.
+
+### 21. Game info (15 Dec)
+- **Request:** take the memory reading from PokeDaisy; then, study it and write EOS's own version.
+- Added memory-map support to the bridge, and a **Game info** page showing the team in the series' Game Boy and GBA games, and only in those. Addresses checked against pret's symbol files; names read from the player's ROM.
+- Named neutrally, after a decision to keep EOS a general player: see [DESIGN.md](DESIGN.md#game-specific-features).
+- Then: party icons, types and gender from the player's ROM; the DS games (generation 4); an **EOS** button on the controller; and a companion screen in a pixel style (party grid, details, Map page with location, badges, money and time), after the owner asked for it to look like a game's party screen.
+
+### 22. Companion like PokeDaisy (15 Dec)
+- **Request:** the same support PokeDaisy has, and its clean look: similar, not a copy.
+- Studied PokeDaisy running FireRed on the emulator. The companion now docks between the game and the controller and refreshes live, in rounded cards in EOS's colours, with Home, Party, Dex, Map, Bag, Boxes and Battle tabs.
+- Readers gained the bag, the dex, the PC boxes, the battle, badge art and region maps (Kanto, Hoenn, Sinnoh), and a Gen 5 reader. FireRed and Platinum were checked against the owner's saves; the other games are written from pret, PKHeX and other public sources and are untested.
+
+### 23. Guide, Nuzlocke, FF and the DS layout (16 Dec, version 1.4.5)
+- **Request:** the remaining region maps, Guide, Nuzlocke and an on-screen fast-forward key; then better spacing and scrolling.
+- On DS the companion now takes the bottom screen's place, as three pieces stacked left none enough room, and steps aside for battles.
+- Playing real battles in Platinum found three faults that still pictures had hidden: the companion never returned after a battle, it could follow an old copy of the save, and a challenge run missed whatever happened while it was hidden. All fixed.
+
 ## Lessons
 
 - Test what the player experiences: measure the sound, look at the screen.
@@ -90,3 +111,4 @@ The port built cleanly and ran games for all seven systems, but it looked basic 
 - Test data can mislead. A quiet test game looks like broken audio, and a saved per-game setting can hide a new default.
 - Ask when a request can be read two ways. "Second screen" was one.
 - Fetch before starting work, not only before pushing.
+- Watch a live value for a minute. A frozen play time gave away a reader that looked right in every screenshot.

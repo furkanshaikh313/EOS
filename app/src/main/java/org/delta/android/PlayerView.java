@@ -27,6 +27,10 @@ final class PlayerView extends View {
     static final int B = 0, Y = 1, SELECT = 2, START = 3, UP = 4, DOWN = 5,
             LEFT = 6, RIGHT = 7, A = 8, X = 9, L = 10, R = 11, L2 = 12, R2 = 13;
     private static final int DIRECTION = -1, ANALOG = -2, CLEFT = -3, CRIGHT = -4, CUP = -5, CDOWN = -6;
+    /** The "EOS" button: opens the team in games EOS can read. Not a game button, so it presses nothing. */
+    private static final int TEAM = -7;
+    /** Fast forward, on and off; not a game button either. */
+    private static final int FAST = -8;
 
     private final Console console;
     private final boolean smooth, haptics;
@@ -52,7 +56,7 @@ final class PlayerView extends View {
     private float aspect = 4f / 3f;
     private boolean showControls = true, collapsed, topOnly, touchPanel;
     private ScreenPlacement screenPlacement;
-    private float panelTop, panelSide, rightSide;
+    private float panelTop, panelSide, rightSide, screensY;
     private int held;
     private SurfaceHolder video;
     private boolean videoReady;
@@ -60,6 +64,12 @@ final class PlayerView extends View {
     private float frameAspect;
     private final Path shape = new Path();
     private MenuPlacement menuPlacement;
+    private Runnable teamRequested;
+    private Runnable fastRequested;
+    private boolean fastOn;
+    private boolean docked;
+    private final RectF dock = new RectF();
+    private java.util.function.Consumer<RectF> dockPlacement;
 
     /** Where the pause button and the panel's collapse tab belong (their centres). */
     interface MenuPlacement {
@@ -72,6 +82,41 @@ final class PlayerView extends View {
     void screenPlacement(ScreenPlacement placement) { screenPlacement = placement; }
 
     void menuPlacement(MenuPlacement placement) { menuPlacement = placement; }
+
+    /** Where the docked companion goes, empty when there is no room for it; called after each layout. */
+    void dockPlacement(java.util.function.Consumer<RectF> placement) { dockPlacement = placement; }
+
+    /**
+     * Docks the companion between the picture and the buttons, in portrait with the built-in controller,
+     * with the picture at the top. On DS it takes the bottom screen's place until it is closed again.
+     */
+    void docked(boolean on) {
+        if (docked == on) return;
+        synchronized (frameLock) { docked = on; }
+        clearTouches();
+        relayout();
+    }
+
+    /** Whether the companion can dock in the current layout. */
+    boolean canDock() { return showControls && !usingSkin() && !collapsed && !wide(); }
+
+    /** Shows an FF key in portrait, which runs [requested]; it lights up while [fast] says fast forward is on. */
+    void fastButton(Runnable requested) {
+        fastRequested = requested;
+        relayout();
+    }
+
+    void fast(boolean on) {
+        fastOn = on;
+        invalidate();
+    }
+
+    /** Shows the "EOS" button, which runs [requested]; on DS it takes the Mic button's place. */
+    void teamButton(Runnable requested) {
+        teamRequested = requested;
+        requestLayout();
+        invalidate();
+    }
 
     // The game picture lives on its own surface behind this view. This view only draws the
     // controller, with a hole where the picture shows through, so it repaints on input alone.
@@ -124,7 +169,7 @@ final class PlayerView extends View {
                 frameHeight = height;
                 frameAspect = ratio;
                 post(() -> {
-                    if (collapsed || topOnly) relayout(); // The buttons make room for the picture's shape.
+                    if (collapsed || topOnly || docked) relayout(); // The buttons make room for the picture's shape.
                     else {
                         synchronized (frameLock) {
                             fitPicture();
@@ -159,7 +204,7 @@ final class PlayerView extends View {
                 }
             } else if (!picture.isEmpty()) {
                 // The DS picture is its two screens stacked, top one first.
-                if (topOnly) drawHalf(canvas, picture, 0);
+                if (upperOnly()) drawHalf(canvas, picture, 0);
                 else canvas.drawBitmap(frame, null, picture, videoPaint);
                 if (!touchArea.isEmpty()) drawHalf(canvas, touchArea, frame.getHeight() / 2);
             }
@@ -264,7 +309,7 @@ final class PlayerView extends View {
     /** Width over height of the picture as shown. */
     private float shape() {
         float ratio = aspect > 0 ? aspect : 4f / 3f;
-        return topOnly ? ratio * 2 : ratio;
+        return upperOnly() ? ratio * 2 : ratio;
     }
 
     private BuiltInSkin look() { return collapsed && !style.keepsButtons() ? BuiltInSkin.CLEAR : style; }
@@ -436,6 +481,7 @@ final class PlayerView extends View {
             present();
         }
         placeMenu();
+        if (dockPlacement != null) dockPlacement.accept(new RectF(dock));
         invalidate();
     }
 
@@ -467,13 +513,14 @@ final class PlayerView extends View {
             float y = panelTop + inset + (retroBody() ? Ui.dp(getContext(), 4) : 0);
             float mic = y, micX = w / 2, select = h;
             for (Control control : controls) {
-                if (control.id == L2) {
+                if (control.id == L2 || control.id == TEAM) {
                     mic = control.bounds.bottom;
                     micX = control.bounds.centerX();
                 }
                 if (control.id == SELECT) select = control.bounds.top;
             }
-            placeScreenButton(micX, (mic + select) / 2); // In the gap under Mic.
+            // Where the rows left room for it, or in the gap under Mic.
+            placeScreenButton(micX, screensY != 0 ? screensY : (mic + select) / 2);
             // Pause (76dp) and the tab (44dp), 10dp apart, centered together between L and R.
             menuPlacement.place(w / 2 - Ui.dp(getContext(), 27), y, false, w / 2 + Ui.dp(getContext(), 43), y, true);
         } else {
@@ -500,9 +547,14 @@ final class PlayerView extends View {
         return spots[0];
     }
 
+    /** Whether only the top DS screen shows: by choice, or because the companion takes the bottom one's place. */
+    private boolean upperOnly() { return topOnly || console == Console.DS && !dock.isEmpty(); }
+
     private void layoutControls() {
         controls.clear();
         touchArea.setEmpty();
+        dock.setEmpty();
+        screensY = 0;
         float w = getWidth(), h = getHeight();
         if (w < 1 || h < 1) return;
         float margin = 0;
@@ -538,14 +590,24 @@ final class PlayerView extends View {
             placeControls(panelSide / 2, w - panelSide / 2, h * 0.14f, panelSide, h * 0.82f, true);
         } else {
             float area = Math.min(h * (console == Console.DS && !topOnly ? .31f : .41f), w * .65f);
-            if (collapsed) {
+            if (docked && !collapsed) {
+                // The picture keeps the top and the companion takes what is left above the buttons. On DS it
+                // stands in for the bottom screen, as three pieces stacked would leave none of them enough room.
+                if (console == Console.DS && !topOnly) shape *= 2;
+                area = Math.min(h * .30f, w * .66f);
+                float tall = Math.min(w / shape, h * .34f);
+                display.bottom = tall;
+                dock.set(0, tall, w, h - area);
+            } else if (collapsed) {
                 // Center the picture if the buttons fit beneath it; otherwise stack it above them.
                 float tall = Math.min(h, w / shape);
                 area = Math.min(area, Math.max(h * .24f, (h - tall) / 2));
                 if ((h + tall) / 2 > h - area) display.bottom = h - area;
             } else display.bottom = h - area - margin;
             panelTop = h - area;
-            placeControls(w * .23f, w * .77f, h - area, w * .42f, area, false);
+            boolean rows = !dock.isEmpty() || !collapsed && (console == Console.DS || console == Console.GBA);
+            if (!rows) placeControls(w * .23f, w * .77f, h - area, w * .42f, area, false);
+            else placeRows(w * .23f, w * .77f, h - area, area);
         }
     }
 
@@ -628,23 +690,86 @@ final class PlayerView extends View {
         }
         float bottom = top + height * (retro() && !wide ? .85f : .87f);
         float centerX = (left + right) / 2;
-        if (console == Console.DS) {
+        boolean team = teamRequested != null && console != Console.N64 && console != Console.GENESIS;
+        // Sideways, the bottom keys come in matching pairs: Select and EOS or Mic on the left, FF and Start on the right.
+        boolean fastKey = fastRequested != null && console != Console.N64;
+        float longKey = size * .66f, shortKey = size * .84f;
+        if (console == Console.DS || team) {
             float micX = centerX, micWidth = size * 1.05f;
             if (!wide) {
-                // Midway between the D-pad and Y, narrowed so it touches neither.
-                float from = left + pad / 2, to = right - size * 1.24f, gap = Ui.dp(getContext(), 12);
+                // Midway between the D-pad and the face buttons, narrowed so it touches neither.
+                float faces = right - size * 1.24f;
+                for (Control control : controls) {
+                    if (control.round && control.id >= 0) faces = Math.min(faces, control.bounds.left);
+                }
+                float from = left + pad / 2, to = faces, gap = Ui.dp(getContext(), 12);
                 micX = (from + to) / 2;
                 micWidth = Math.max(size * .7f, Math.min(micWidth, to - from - gap * 2));
             }
-            add(L2, "Mic", wide ? left + size * .78f : micX, wide ? bottom : center + size * .04f,
-                    micWidth, size * .6f, false);
+            // In games EOS can read, the team is one tap away; other DS games keep their microphone.
+            add(team ? TEAM : L2, team ? "EOS" : "Mic", wide ? left + shortKey : micX,
+                    wide ? bottom : center + size * .04f, micWidth, size * .6f, false);
+        }
+        if (wide && fastKey) {
+            add(FAST, "FF", right - shortKey, bottom, size * 1.05f, size * .6f, false);
+        } else if (fastKey) {
+            // Upright, between the D-pad and the face buttons, above EOS or Mic and clear of Pause.
+            float faces = right - size * 1.24f;
+            for (Control control : controls) {
+                if (control.round && control.id >= 0) faces = Math.min(faces, control.bounds.left);
+            }
+            float from = left + pad / 2, gap = Ui.dp(getContext(), 12);
+            float key = Math.max(size * .7f, Math.min(size * .95f, faces - from - gap * 2));
+            add(FAST, "FF", (from + faces) / 2, center - size * .85f, key, size * .42f, false);
         }
         if (console == Console.N64 || console == Console.GENESIS) {
-            add(START, "Start", wide ? right : centerX, bottom, size * 1.32f, size * .64f, false);
+            add(START, "Start", wide ? right + (fastKey ? longKey : 0) : centerX, bottom, size * 1.32f, size * .64f, false);
         } else {
-            add(SELECT, "Select", wide ? left - (console == Console.DS ? size * .58f : 0) : centerX - size * .82f, bottom, size * 1.42f, size * .64f, false);
-            add(START, "Start", wide ? right : centerX + size * .82f, bottom, size * 1.42f, size * .64f, false);
+            add(SELECT, "Select", wide ? left - (console == Console.DS || team ? longKey : 0) : centerX - size * .82f, bottom, size * 1.42f, size * .64f, false);
+            add(START, "Start", wide ? right + (fastKey ? longKey : 0) : centerX + size * .82f, bottom, size * 1.42f, size * .64f, false);
         }
+    }
+
+    /**
+     * The buttons under the docked companion, and on DS without it, in three rows that never touch: L and R level with Pause, then the
+     * D-pad and the round buttons with FF and EOS between them, then Select and Start.
+     */
+    private void placeRows(float left, float right, float top, float height) {
+        float dp = Ui.dp(getContext(), 100) / 100f, middle = getWidth() / 2f, well = 9 * dp;
+        float first = top + (retro() ? 32 : 28) * dp, last = top + height - (retro() ? 34 : 28) * dp, row = 34 * dp;
+        if (console == Console.GBA || console == Console.DS) {
+            float inner = middle - 77 * dp, wide = Math.min(92 * dp, inner - 12 * dp); // Clear of Pause and the tab.
+            float l = Math.min(left, inner - wide / 2);
+            add(L, "L", l, first, wide, row, false);
+            add(R, "R", getWidth() - l, first, wide, row, false);
+        }
+        float from = first + row / 2 + 10 * dp, to = last - row / 2 - 10 * dp;
+        float center = (from + to) / 2, room = to - from - well * 2, pad = Math.min(getWidth() * .34f, room);
+        add(DIRECTION, "", left, center, pad, pad, false);
+        if (console == Console.DS) {
+            float size = Math.min(56 * dp, room / 2.48f), face = size * .92f, spread = size * .78f;
+            add(Y, "Y", right - spread, center, face, face, true);
+            add(A, "A", right + spread, center, face, face, true);
+            add(X, "X", right, center - spread, face, face, true);
+            add(B, "B", right, center + spread, face, face, true);
+        } else {
+            float size = Math.min(56 * dp, room / 1.5f), apart = size * .62f, tilt = squarePlates() ? 0 : size * .25f;
+            add(B, "B", right - apart, center + tilt, size, size, true);
+            add(A, "A", right + apart, center - tilt, size, size, true);
+        }
+        float faces = getWidth();
+        for (Control control : controls) if (control.round) faces = Math.min(faces, control.bounds.left);
+        float begin = left + pad / 2 + well, end = faces - well, x = (begin + end) / 2;
+        float key = Math.min(64 * dp, end - begin - 16 * dp);
+        // DS without the companion has a third key here, the app's own button for one screen or two.
+        boolean three = dock.isEmpty(), flips = console == Console.DS && !three;
+        float apart = fastRequested == null ? 0 : three ? 42 * dp : 23 * dp, second = three ? center : center + apart;
+        if (fastRequested != null) add(FAST, "FF", x, center - apart, key, 32 * dp, false);
+        if (teamRequested != null) add(TEAM, flips ? "Game" : "EOS", x, second, key, 32 * dp, false);
+        else if (console == Console.DS) add(L2, "Mic", x, second, key, 32 * dp, false);
+        screensY = three ? center + 42 * dp : -getHeight(); // Out of sight while the companion has that place.
+        add(SELECT, "Select", middle - 44 * dp, last, 76 * dp, row, false);
+        add(START, "Start", middle + 44 * dp, last, 76 * dp, row, false);
     }
 
     private void add(int id, String label, float x, float y, float width, float height, boolean round) {
@@ -703,7 +828,7 @@ final class PlayerView extends View {
                 drawPanel(canvas, new RectF(display.right + inset, inset, w - inset, h - inset), round);
             }
         } else {
-            float top = display.bottom;
+            float top = dock.isEmpty() ? display.bottom : dock.bottom;
             paint.setShader(new LinearGradient(0, top, 0, h, style.deck(theme), null, Shader.TileMode.CLAMP));
             canvas.drawRoundRect(0, top, w, h + radius, radius, radius, paint);
             paint.setShader(null);
@@ -847,7 +972,7 @@ final class PlayerView extends View {
 
     /** Raised bars down the middle of the Retro panel, and the name where no shoulder button sits. */
     private void drawRidges(Canvas canvas, float w, float top, float h) {
-        if (console == Console.DS || console == Console.N64) return; // Their buttons need the middle.
+        if (console == Console.DS || console == Console.N64 || !dock.isEmpty()) return; // Their buttons need the middle.
         float first = top + Ui.dp(getContext(), 54), last = h, gap = Ui.dp(getContext(), 7);
         float left = 0, right = w;
         for (Control control : controls) {
@@ -968,6 +1093,7 @@ final class PlayerView extends View {
             return;
         }
         int color = control.round ? look().face(console, control.id) : theme.key();
+        if (control.id == FAST && fastOn) color = Ui.ACCENT;
         if (retro() && control.round && control.id >= 0) {
             RectF box = control.bounds;
             drawDished(canvas, box, color, pressed);
@@ -1135,7 +1261,7 @@ final class PlayerView extends View {
             float x = event.getX(index), y = event.getY(index);
             Control control = hit(x, y);
             boolean screen = control == null && console == Console.DS && (touchArea.contains(x, y)
-                    || !topOnly && picture.contains(x, y) && y >= picture.centerY());
+                    || !upperOnly() && picture.contains(x, y) && y >= picture.centerY());
             fingers.put(id, new Finger(control, x, y, screen));
             if (control != null && haptics) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         } else if (action == MotionEvent.ACTION_MOVE) {
@@ -1154,7 +1280,14 @@ final class PlayerView extends View {
                 fingers.put(pointer, new Finger(control, x, y, previous.screen));
             }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+            Finger finger = fingers.get(id);
             fingers.remove(id);
+            if (finger != null && finger.control != null && finger.control.id == TEAM && teamRequested != null) {
+                teamRequested.run();
+            }
+            if (finger != null && finger.control != null && finger.control.id == FAST && fastRequested != null) {
+                fastRequested.run();
+            }
             if (action == MotionEvent.ACTION_UP) performClick();
         } else if (action == MotionEvent.ACTION_CANCEL) {
             fingers.clear();

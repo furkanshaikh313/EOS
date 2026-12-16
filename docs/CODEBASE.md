@@ -30,6 +30,11 @@ docs/                   these documents
 | `ControllerSkin` | Reads `.deltaskin` files |
 | `SaveStatesDialog` | Save and load screens, backups |
 | `CheatList`, `CheatsDialog` | Stored cheats; the cheat editor and search |
+| `GameInfo` | Live details read from a recognised game's memory; picks the reader by cartridge header |
+| `GameBoyReader`, `Gen3Reader`, `Gen4Reader`, `Gen5Reader` | Live details in Red/Blue/Yellow and Gold/Silver/Crystal; Ruby to LeafGreen; Diamond to SoulSilver; Black to White 2: the team, the player, the bag, the dex, the PC boxes, the battle in progress and badge art |
+| `KantoMap`, `HoennMap`, `SinnohMap`, `JohtoMap`, `TownMap`, `DsImage` | The region maps drawn from the player's ROM (FireRed/LeafGreen, Ruby/Sapphire/Emerald, Diamond/Pearl/Platinum, HeartGold/SoulSilver, the Game Boy games), and a reader for the DS games' palette, tile and tile-map files |
+| `CompanionView` | The companion: docked under the game in portrait and refreshed live, or full screen from the pause menu; Home, Party, Dex, Map, Bag, More (Boxes, Guide, Nuzlocke) and Battle tabs in rounded cards |
+| `NuzlockeRun` | One game's challenge run: first encounters, catches and faints, filled in from the live reads |
 | `Logs`, `LogProvider`, `EosApp` | Log files, the shared report, startup |
 | `Ui` | Shared colors, buttons, text and layout helpers |
 
@@ -40,8 +45,8 @@ docs/                   these documents
 | Store | Keys |
 | --- | --- |
 | `settings` (library process) | `mute`, `smooth`, `haptics`, `motion`, `mic` |
-| `playback` (player) | `speed-<CONSOLE>`, `skin-opacity`, `collapsed-<CONSOLE>-upright`, `collapsed-<CONSOLE>-sideways` |
-| `game-<sha1>` (player) | `cheat-list`, `skin`, `top-screen-only`, save names and locks; `cheats` is an older format that is still read |
+| `playback` (player) | `speed-<CONSOLE>`, `skin-opacity`, `companion-docked`, `companion-docked-ds`, `collapsed-<CONSOLE>-upright`, `collapsed-<CONSOLE>-sideways` |
+| `game-<sha1>` (player) | `cheat-list`, `skin`, `top-screen-only`, `nuzlocke-on`, `nuzlocke-run`, save names and locks; `cheats` is an older format that is still read |
 | `controller-mappings` (player) | Button remapping |
 | `files/skins/<CONSOLE>/choice.txt` | The console's skin |
 

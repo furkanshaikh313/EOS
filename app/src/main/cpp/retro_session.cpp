@@ -37,6 +37,8 @@ struct Session {
     bool sound = true, microphoneEnabled = false, preferInterpreter = false;
     std::string systemDir, saveDir, corePath, romPath;
     std::map<std::string, std::string> options;
+    // The core's address space, as it publishes it. Pointers stay valid while the game is loaded.
+    std::vector<retro_memory_descriptor> memoryMap;
     std::vector<char> rom;
     std::vector<jint> pixels;
     std::vector<uint32_t> glPixels;
@@ -286,6 +288,14 @@ bool environment(unsigned command, void* data) {
         case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
         case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL:
             return true;
+        case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: {
+            const auto* map = static_cast<const retro_memory_map*>(data);
+            session.memoryMap.clear();
+            if (map && map->descriptors) {
+                session.memoryMap.assign(map->descriptors, map->descriptors + map->num_descriptors);
+            }
+            return true;
+        }
         default:
             return false;
     }
@@ -371,6 +381,17 @@ void Session::video(const void* data, unsigned w, unsigned h, size_t pitch) {
     frameReady = true;
 }
 
+// VBA-M switches the cartridge clock on only for game codes in its own list, so ROM hacks of the
+// third-generation Pokemon games, including FireRed and LeafGreen hacks patched to use the clock,
+// see a dead battery. Forcing it for every game would hide the ROM bytes that clock registers overlay.
+bool wantsGbaClock(const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+    char code[4]{};
+    if (!file.seekg(0xAC) || !file.read(code, sizeof code)) return false;
+    const std::string family(code, 3);
+    return family == "AXV" || family == "AXP" || family == "BPE" || family == "BPR" || family == "BPG";
+}
+
 void Session::open() {
     library = dlopen(corePath.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!library) throw std::runtime_error(dlerror());
@@ -392,6 +413,7 @@ void Session::open() {
         }
     } else if (corePath.find("vbam") != std::string::npos) {
         if (std::ifstream(systemDir + "/gba_bios.bin").good()) options.emplace("vbam_usebios", "enabled");
+        if (wantsGbaClock(romPath)) options.emplace("vbam_forceRTCenable", "enabled");
     }
     if (preferInterpreter && corePath.find("mupen64plus") != std::string::npos) {
         options.emplace("mupen64plus-cpucore", "cached_interpreter");
@@ -588,9 +610,43 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_SESSION(writeSave)(
     }
     auto* ram = s.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
     const auto ramSize = s.retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
-    if (!ram || ramSize != static_cast<size_t>(size)) return false;
-    env->GetByteArrayRegion(input, 0, size, static_cast<jbyte*>(ram));
+    // Other emulators append the cartridge clock to the save: VBA and mGBA add 44 or 48 bytes to Game
+    // Boy saves, and mGBA (also PokeDaisy) a 16-byte footer to GBA saves. Gambatte keeps the Game Boy
+    // clock apart and the GBA clock follows the phone, so the save RAM alone is taken.
+    const bool clockAppended = static_cast<size_t>(size) > ramSize && static_cast<size_t>(size) - ramSize <= 48;
+    if (!ram || !ramSize || (ramSize != static_cast<size_t>(size) && !clockAppended)) return false;
+    env->GetByteArrayRegion(input, 0, static_cast<jsize>(ramSize), static_cast<jbyte*>(ram));
     return true;
+}
+
+// The cartridge clock, for cores that keep it apart from save RAM (Gambatte: Game Boy Color MBC3).
+extern "C" JNIEXPORT jbyteArray JNICALL JNI_SESSION(readClock)(JNIEnv* env, jobject) {
+    auto& s = *current;
+    return copyBytes(env, s.retro_get_memory_data(RETRO_MEMORY_RTC), s.retro_get_memory_size(RETRO_MEMORY_RTC));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL JNI_SESSION(writeClock)(JNIEnv* env, jobject, jbyteArray input) {
+    auto& s = *current;
+    auto* clock = s.retro_get_memory_data(RETRO_MEMORY_RTC);
+    const auto size = env->GetArrayLength(input);
+    if (!clock || s.retro_get_memory_size(RETRO_MEMORY_RTC) != static_cast<size_t>(size)) return false;
+    env->GetByteArrayRegion(input, 0, size, static_cast<jbyte*>(clock));
+    return true;
+}
+
+// Reads the emulated address space through the core's published memory map. Only plain ranges are
+// followed (a read inside one descriptor's start..start+len); mirrors and disconnected bits are not,
+// because readers ask for canonical addresses such as GBA work RAM at 0x02000000.
+extern "C" JNIEXPORT jbyteArray JNICALL JNI_SESSION(readMemory)(JNIEnv* env, jobject, jlong address, jint size) {
+    auto& s = *current;
+    if (size <= 0 || size > 1024 * 1024 || address < 0) return nullptr;
+    const auto start = static_cast<uint64_t>(address), count = static_cast<uint64_t>(size);
+    for (const auto& region : s.memoryMap) {
+        if (!region.ptr || start < region.start || start - region.start + count > region.len) continue;
+        const auto* bytes = static_cast<const uint8_t*>(region.ptr) + region.offset + (start - region.start);
+        return copyBytes(env, bytes, static_cast<size_t>(count));
+    }
+    return nullptr;
 }
 
 extern "C" JNIEXPORT void JNICALL JNI_SESSION(resetCore)(JNIEnv*, jobject) {
