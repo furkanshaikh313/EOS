@@ -104,6 +104,17 @@ The port built cleanly and ran games for all seven systems, but it looked basic 
 - On DS the companion now takes the bottom screen's place, as three pieces stacked left none enough room, and steps aside for battles.
 - Playing real battles in Platinum found three faults that still pictures had hidden: the companion never returned after a battle, it could follow an old copy of the save, and a challenge run missed whatever happened while it was hidden. All fixed.
 
+### 24. Zip import and standalone modules (15 Dec)
+- **Request:** open .zip files in the 3DS test app, then split out the 3DS core and the zip import so they can go into another project.
+- Made `modules/threeds-core` and `modules/zip-import`. The test app now uses both. EOS itself is unchanged.
+- Checked in a blank project outside this repository, from source and from ready-built files, with code shrinking on.
+
+### 25. 3DS in EOS (16 Dec, version 1.5)
+- **Request:** pull the latest code and integrate the 3DS work.
+- Built on top of the companion (1.4.5). EOS plays 3DS games through `modules/threeds-core` in a process of their own, with the usual controller and skins.
+- EOS already opened zips, so its importer was extended for 3DS sizes instead of adding a second one: progress, a free-space check, and clear messages for locked, damaged and `.cia` files.
+- Backups did not include 3DS saves at first. The core keeps them in its own layout, outside the folders that `Backup` knew.
+
 ## Lessons
 
 - Test what the player experiences: measure the sound, look at the screen.

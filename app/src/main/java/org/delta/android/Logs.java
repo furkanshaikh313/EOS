@@ -37,6 +37,7 @@ final class Logs {
         if (!directory.isDirectory() && !directory.mkdirs()) return;
         synchronized (Logs.class) {
             file = new File(directory, process.endsWith(":emulation") ? "emulation.txt"
+                    : process.endsWith(":threeds") ? "threeds.txt"
                     : process.isEmpty() ? "process-" + android.os.Process.myPid() + ".txt" : "library.txt");
         }
         Thread.UncaughtExceptionHandler system = Thread.getDefaultUncaughtExceptionHandler();
@@ -104,6 +105,9 @@ final class Logs {
     }
 
     static File report(Context context) { return new File(context.getCacheDir(), LogProvider.NAME); }
+
+    /** Where the 3DS core writes its own messages for the current game. */
+    static File threeDs(Context context) { return new File(directory(context), "threeds-core.txt"); }
 
     private static File directory(Context context) { return new File(context.getFilesDir(), "logs"); }
 

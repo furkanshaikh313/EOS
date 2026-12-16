@@ -3,20 +3,22 @@ plugins { id 'com.android.application' }
 android {
     namespace 'org.eos.threedstest'
     compileSdk 36
-    ndkVersion '28.2.13676358'
     defaultConfig {
         applicationId 'org.eos.threedstest'
         minSdk 26
         targetSdk 36
-        versionCode 1
-        versionName '0.1'
+        versionCode 3
+        versionName '0.3'
         ndk { abiFilters 'arm64-v8a' }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    buildTypes { debug { externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=Release' } } } }
-    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
-    packaging { jniLibs { useLegacyPackaging = true; keepDebugSymbols += ['**/*_libretro*.so'] } }
+    packaging { jniLibs { useLegacyPackaging = true } } // A smaller download.
+}
+
+dependencies {
+    implementation project(':threeds-core')
+    implementation project(':zip-import')
 }

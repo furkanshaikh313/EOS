@@ -18,6 +18,17 @@ Games run in a separate process, so a crash inside an emulator core closes the g
 
 **Consequence:** a `SharedPreferences` file must not be shared between the two, because each process keeps its own cached copy. Settings reach the player as Intent extras. A console's chosen skin, which both sides use, is stored in a small file. Each process also writes its own log file.
 
+## 3DS games
+
+`ThreeDsActivity` plays them, in a third process, `:threeds`, through [`modules/threeds-core`](../modules/threeds-core/README.md).
+
+- The Azahar core draws its own picture and opens only once per process. So the process ends with the game, and `LibraryActivity` waits for the last one to end before it starts another.
+- The controller is the same `PlayerView`. `picturePlacement` tells the core where to draw.
+- There are no save states, so leaving or restarting asks first.
+- All 3DS saves are in `files/threeds/`, in the core's own layout. `Backup` copies whole saves and never mixes two. The one that does not continue is kept in `threeds/replaced/`.
+- Its settings are in `playback-3ds`, as a preferences file must not be shared between processes.
+- The core exists only for `arm64-v8a`. To test on an `x86_64` virtual phone, install with `adb install --abi arm64-v8a`, use Android's ANGLE with `debug.angle.feature_overrides_enabled=exposeES32ForTesting`, and turn on compatibility graphics.
+
 ## Threads in the player
 
 | Thread | Work |

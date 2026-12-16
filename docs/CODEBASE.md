@@ -8,6 +8,7 @@ app/                    the Android app
   src/main/res/         icon, theme, backup rules
   src/main/jniLibs/     downloaded cores, not in Git
 legacy/ios/             Delta's original iOS source, for reference only
+modules/                standalone modules: threeds-core (EOS uses it for 3DS), zip-import (only the 3DS test app uses it)
 tools/                  build, core download and test scripts
   3ds-test/             separate app that measures 3DS speed; not part of EOS
 docs/                   these documents
@@ -20,8 +21,9 @@ docs/                   these documents
 | `LibraryActivity` | Library screen, search, filters, import, settings, BIOS and skin files, covers, shortcuts |
 | `GameStore` | Game database, import with size limits, save paths, metadata and cheat lookup |
 | `Backup` | One-file backup, checking it, and merging it into this install |
-| `Console` | The seven systems: names, cores, colors, file extensions |
+| `Console` | The eight systems: names, cores, colors, file extensions |
 | `PlayerActivity` | Game screen, pause menu, keyboard and controller input, sensors, skin picker, collapse and one-screen buttons |
+| `ThreeDsActivity` | The game screen for 3DS games, in its own process |
 | `PlayerView` | Draws the picture and controls, lays them out, and turns touches into input |
 | `EmulatorSession` | The worker: runs the core, timing, audio, microphone, saves, cheats |
 | `FramePacer` | Turns screen refreshes into game frames |
@@ -47,6 +49,7 @@ docs/                   these documents
 | `settings` (library process) | `mute`, `smooth`, `haptics`, `motion`, `mic` |
 | `playback` (player) | `speed-<CONSOLE>`, `skin-opacity`, `companion-docked`, `companion-docked-ds`, `collapsed-<CONSOLE>-upright`, `collapsed-<CONSOLE>-sideways` |
 | `game-<sha1>` (player) | `cheat-list`, `skin`, `top-screen-only`, `nuzlocke-on`, `nuzlocke-run`, save names and locks; `cheats` is an older format that is still read |
+| `playback-3ds` (3DS player) | Whether the controls are collapsed in 3DS games. A 3DS game's `game-<sha1>` also has `compatible` |
 | `controller-mappings` (player) | Button remapping |
 | `files/skins/<CONSOLE>/choice.txt` | The console's skin |
 

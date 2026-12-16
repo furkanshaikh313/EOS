@@ -15,6 +15,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -35,6 +36,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.eos.threeds.ThreeDs;
+
 import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -51,7 +54,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class LibraryActivity extends Activity {
-    private static final String PLAY_GAME = "org.delta.android.PLAY";
+    static final String PLAY_GAME = "org.delta.android.PLAY";
     private static final int IMPORT = 1, ART = 2, BIOS = 3, SAVE_IN = 4, SAVE_OUT = 5, SKIN = 6, MICROPHONE = 7, BACK_UP = 8, RESTORE = 9;
     private static final long IMAGE_LIMIT = 12L * 1024 * 1024;
     private static final ExecutorService STORAGE = Executors.newSingleThreadExecutor();
@@ -81,8 +84,23 @@ public final class LibraryActivity extends Activity {
             query = saved.getString("query", "");
         }
         build();
-        if (transferring) setBusy(true, "Still working on your backup…");
+        if (transferring) {
+            setBusy(true, "Still working… Keep EOS open.");
+            awaitTransfer();
+        } else if (saved == null) STORAGE.execute(store::removePartial);
         if (saved == null) acceptShortcut(getIntent());
+    }
+
+    /** For work that an earlier copy of this screen started. */
+    private void awaitTransfer() {
+        progress.postDelayed(() -> {
+            if (isDestroyed()) return;
+            if (transferring) awaitTransfer();
+            else {
+                setBusy(false);
+                refresh();
+            }
+        }, 500);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -278,24 +296,48 @@ public final class LibraryActivity extends Activity {
 
     private void play(GameStore.Game game) {
         if (busy || transferring || launching) return;
+        boolean threeDs = game.console() == Console.N3DS;
+        if (threeDs && !ThreeDs.supported()) {
+            toast("3DS games need a phone with a 64-bit ARM processor.");
+            return;
+        }
         launching = true;
         var prefs = getSharedPreferences("settings", MODE_PRIVATE);
-        Intent intent = new Intent(this, PlayerActivity.class).putExtra("game", game.id())
+        Intent intent = new Intent(this, threeDs ? ThreeDsActivity.class : PlayerActivity.class).putExtra("game", game.id())
                 .putExtra("mute", prefs.getBoolean("mute", false))
                 .putExtra("smooth", prefs.getBoolean("smooth", false))
                 .putExtra("haptics", prefs.getBoolean("haptics", true))
                 .putExtra("motion", prefs.getBoolean("motion", false))
                 .putExtra("mic", prefs.getBoolean("mic", false));
+        if (threeDs) startAfterLast(intent, SystemClock.uptimeMillis() + 10_000);
+        else startActivity(intent);
+    }
+
+    /** A 3DS game needs a new process, so wait for the last one to finish saving and end. */
+    private void startAfterLast(Intent intent, long deadline) {
+        if (isDestroyed()) return;
+        var manager = getSystemService(android.app.ActivityManager.class);
+        var running = manager == null ? null : manager.getRunningAppProcesses();
+        if (running != null) for (var process : running) {
+            if (!process.processName.equals(getPackageName() + ":threeds")) continue;
+            boolean late = SystemClock.uptimeMillis() > deadline;
+            if (late) android.os.Process.killProcess(process.pid);
+            progress.postDelayed(() -> startAfterLast(intent, late ? Long.MAX_VALUE : deadline), 100);
+            return;
+        }
         startActivity(intent);
     }
 
     private void gameOptions(GameStore.Game game) {
         if (busy) return;
+        // A 3DS save is a folder that the core keeps for itself, so there is no single file to move.
+        boolean saves = game.console() != Console.N3DS;
         new AlertDialog.Builder(this).setTitle(game.title())
-                .setItems(new String[]{"Play", "Rename", "Change cover", "Import in-game save",
-                        "Export in-game save", "Remove from library"}, (dialog, which) -> {
+                .setItems(saves ? new String[]{"Play", "Rename", "Change cover", "Import in-game save",
+                        "Export in-game save", "Remove from library"}
+                        : new String[]{"Play", "Rename", "Change cover", "Remove from library"}, (dialog, which) -> {
                     selectedId = game.id();
-                    switch (which) {
+                    switch (saves || which < 3 ? which : 5) {
                         case 0 -> play(game);
                         case 1 -> rename(game);
                         case 2 -> openDocument(ART, "image/*", false);
@@ -540,14 +582,20 @@ public final class LibraryActivity extends Activity {
                 uris.add(intent.getData());
             }
             if (uris.isEmpty()) return;
-            setBusy(true);
+            transfer(true, "Importing…");
             STORAGE.execute(() -> {
-                GameStore.ImportResult report = store.importDocuments(uris);
+                GameStore.ImportResult report = store.importDocuments(uris, bytes -> runOnUiThread(() ->
+                        progress.setText("Importing… " + Formatter.formatShortFileSize(this, bytes) + ". Keep EOS open.")));
                 runOnUiThread(() -> {
-                    if (isDestroyed()) return;
-                    setBusy(false);
-                    refresh();
+                    transferring = false;
                     String summary = report.added() + " added · " + report.duplicates() + " already in library";
+                    if (isDestroyed()) {
+                        Toast.makeText(getApplicationContext(), report.errors().isEmpty() ? summary
+                                : summary + "\n" + String.join("\n", report.errors()), Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    transfer(false, "");
+                    refresh();
                     if (report.errors().isEmpty()) toast(summary);
                     else new AlertDialog.Builder(this).setTitle(summary)
                             .setMessage(String.join("\n", report.errors()))
@@ -761,7 +809,7 @@ public final class LibraryActivity extends Activity {
             title.setText(game.title());
             console.setText(game.console().label);
             console.setTextColor(game.console().accent);
-            initials.setText(game.console().name());
+            initials.setText(game.console() == Console.N3DS ? "3DS" : game.console().name());
             initials.setTextColor(game.console().accent);
             initials.setVisibility(View.VISIBLE);
             image.setImageDrawable(null);

@@ -29,6 +29,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -40,7 +43,8 @@ import java.util.zip.ZipOutputStream;
  */
 final class Backup {
     static final String MANIFEST = "eos-backup.json";
-    private static final int FORMAT = 1;
+    /** Backups with 3DS saves need 2. Others stay readable by versions from before 3DS games. */
+    private static final int FORMAT = 2;
     private static final long MAX_MANIFEST = 16L * 1024 * 1024, SPARE_SPACE = 64L * 1024 * 1024;
     private static final String ID = "[0-9a-f]{40}", NAME = "[A-Za-z0-9][A-Za-z0-9_-]*";
     // Only these are copied, in either direction. The rest can be rebuilt by the app.
@@ -49,6 +53,13 @@ final class Backup {
             + "|skins/[A-Z0-9]+/(" + NAME + "\\.deltaskin|choice\\.txt)"
             + "|skin-[A-Z0-9]+\\.deltaskin"
             + "|system/(bios7\\.bin|bios9\\.bin|firmware\\.bin|gba_bios\\.bin|disksys\\.rom)";
+    private static final String HEX = "[0-9A-Fa-f]{8}", CONSOLE_ID = "[0-9A-Fa-f]{32}";
+    // The 3DS core's own layout: what games saved on the SD card, and the console's own settings. Each match is one
+    // whole save, which must not be mixed with another.
+    private static final String THREE_DS = "threeds/save/Azahar/(sdmc/Nintendo 3DS/" + CONSOLE_ID + "/" + CONSOLE_ID
+            + "/(title/" + HEX + "/" + HEX + "/data|extdata/" + HEX + "/" + HEX + ")"
+            + "|nand/data/" + CONSOLE_ID + "/(sysdata|extdata)/" + HEX + "/" + HEX + ")";
+    private static final Pattern THREE_DS_FILE = Pattern.compile("(" + THREE_DS + ")((/(?!\\.{1,2}(/|$))[^/\\\\\\x00]+)+)");
     private static final String ROM = "roms/" + ID + "\\.[a-z0-9]+";
 
     /** An unpacked and checked backup that has not been applied yet. */
@@ -69,6 +80,8 @@ final class Backup {
 
     // ---- Making a backup
 
+    private static boolean allowed(String path) { return path.matches(ALLOWED) || THREE_DS_FILE.matcher(path).matches(); }
+
     long size(boolean games) {
         long total = 0;
         for (String path : paths(games)) total += new File(root, path).length();
@@ -77,18 +90,23 @@ final class Backup {
 
     private List<String> paths(boolean games) {
         List<String> found = new ArrayList<>();
-        collect(root, "", games, found);
+        collect(root, "", games, found, new ArrayList<>());
         return found;
     }
 
-    private void collect(File directory, String prefix, boolean games, List<String> found) {
+    /** @param empty receives folders without files, as a 3DS game can expect one that it made */
+    private void collect(File directory, String prefix, boolean games, List<String> found, List<String> empty) {
         File[] files = directory.listFiles();
         if (files == null) return;
+        if (files.length == 0 && !prefix.isEmpty()) {
+            String path = prefix.substring(0, prefix.length() - 1);
+            if (THREE_DS_FILE.matcher(path).matches()) empty.add(path);
+        }
         for (File file : files) {
             String path = prefix + file.getName();
             if (file.isDirectory()) {
-                if (path.matches("(saves|covers|skins|system|roms)(/.*)?")) collect(file, path + "/", games, found);
-            } else if (path.matches(ALLOWED) || games && path.matches(ROM)) found.add(path);
+                if (path.matches("(saves|covers|skins|system|roms|threeds)(/.*)?")) collect(file, path + "/", games, found, empty);
+            } else if (allowed(path) || games && path.matches(ROM)) found.add(path);
         }
     }
 
@@ -136,7 +154,12 @@ final class Backup {
                 }
                 settings.put(name, values);
             }
-            return new JSONObject().put("format", FORMAT).put("games", games).put("files", files)
+            List<String> folders = new ArrayList<>();
+            collect(new File(root, "threeds"), "threeds/", false, new ArrayList<>(), folders);
+            boolean threeDs = !folders.isEmpty();
+            for (String path : paths) threeDs |= path.startsWith("threeds/");
+            return new JSONObject().put("format", threeDs ? FORMAT : 1).put("games", games).put("files", files)
+                    .put("folders", new JSONArray(folders))
                     .put("library", library).put("settings", settings);
         } catch (JSONException impossible) {
             throw new IOException("Could not describe the backup", impossible);
@@ -164,7 +187,7 @@ final class Backup {
             for (int i = 0; i < files.length(); ++i) {
                 JSONObject file = files.getJSONObject(i);
                 String path = file.getString("path");
-                if (!path.matches(ALLOWED) && !path.matches(ROM) || file.getLong("size") < 0) throw damaged(null);
+                if (!allowed(path) && !path.matches(ROM) || file.getLong("size") < 0) throw damaged(null);
                 expected.put(path, file);
                 total += file.getLong("size");
                 if (total < 0) throw damaged(null);
@@ -178,7 +201,13 @@ final class Backup {
                 unpack(zip, entry.getName(), file);
             }
             if (!expected.isEmpty()) throw damaged(null);
-            int conflicts = 0;
+            JSONArray folders = manifest.optJSONArray("folders");
+            for (int i = 0; folders != null && i < folders.length(); ++i) {
+                String path = folders.getString(i);
+                if (!THREE_DS_FILE.matcher(path).matches()) throw damaged(null);
+                Files.createDirectories(new File(staging, path).toPath());
+            }
+            int conflicts = threeDsConflicts();
             for (File game : children(new File(staging, "saves"))) if (conflicts(game)) ++conflicts;
             complete = true;
             return new Pending(manifest, conflicts);
@@ -255,6 +284,7 @@ final class Backup {
                 saves += mergeSaves(from, values, preferBackup);
                 if (store.find(from.getName()) == null) missing.add(title(pending.manifest(), from.getName()));
             }
+            saves += mergeThreeDs(preferBackup);
             for (String directory : new String[]{"covers", "skins", "system"}) addMissing(directory);
             for (File file : children(staging)) if (file.isFile()) addMissing(file.getName());
             addSettings(settings);
@@ -272,7 +302,7 @@ final class Backup {
         List<ActivityManager.RunningAppProcessInfo> running = manager == null ? null : manager.getRunningAppProcesses();
         if (running == null) return;
         for (ActivityManager.RunningAppProcessInfo process : running) {
-            if (process.processName.equals(context.getPackageName() + ":emulation")) android.os.Process.killProcess(process.pid);
+            if (process.processName.matches(".*:(emulation|threeds)")) android.os.Process.killProcess(process.pid);
         }
     }
 
@@ -387,6 +417,64 @@ final class Backup {
         return added;
     }
 
+    // ---- 3DS saves
+
+    /** Every 3DS save in the backup, as paths. */
+    private Set<String> threeDsSaves() {
+        List<String> files = new ArrayList<>(), empty = new ArrayList<>();
+        collect(new File(staging, "threeds"), "threeds/", false, files, empty);
+        files.addAll(empty);
+        Set<String> saves = new TreeSet<>();
+        for (String file : files) {
+            Matcher match = THREE_DS_FILE.matcher(file);
+            if (match.matches()) saves.add(match.group(1));
+        }
+        return saves;
+    }
+
+    /** The console's own settings change each time a game runs, so a difference there is not worth asking about. */
+    private static boolean isGameSave(String save) { return save.contains("/sdmc/"); }
+
+    private int threeDsConflicts() throws IOException {
+        int games = 0, extra = 0;
+        for (String save : threeDsSaves()) {
+            File here = new File(root, save);
+            if (!isGameSave(save) || !here.isDirectory() || sameTree(new File(staging, save), here)) continue;
+            if (save.contains("/title/")) ++games;
+            else ++extra; // Belongs to one of the games, or stands alone.
+        }
+        return Math.max(games, Math.min(extra, 1));
+    }
+
+    /** Takes over whole saves only. The one that does not continue is kept in {@code threeds/replaced}. */
+    private int mergeThreeDs(boolean preferBackup) throws IOException {
+        int added = 0;
+        File replaced = new File(root, "threeds/replaced/" + System.currentTimeMillis());
+        for (String save : threeDsSaves()) {
+            File from = new File(staging, save), to = new File(root, save);
+            if (to.exists()) {
+                if (!isGameSave(save) || sameTree(from, to)) continue;
+                File keep = new File(replaced, save);
+                Files.createDirectories(keep.getParentFile().toPath());
+                Files.move((preferBackup ? to : from).toPath(), keep.toPath());
+                if (!preferBackup) continue;
+            }
+            Files.createDirectories(to.getParentFile().toPath());
+            Files.move(from.toPath(), to.toPath());
+            if (isGameSave(save)) ++added;
+        }
+        return added;
+    }
+
+    private static boolean sameTree(File one, File two) throws IOException {
+        if (one.isDirectory() != two.isDirectory()) return false;
+        if (!one.isDirectory()) return same(one, two);
+        File[] files = children(one);
+        if (files.length != children(two).length) return false;
+        for (File file : files) if (!sameTree(file, new File(two, file.getName()))) return false;
+        return true;
+    }
+
     private static String slot(String name) {
         return name.substring(name.indexOf('-') + 1, name.length() - ".state".length());
     }
@@ -430,7 +518,7 @@ final class Backup {
     // ---- Settings
 
     private static boolean isSettings(String name) {
-        return name.matches("settings|playback|controller-mappings|game-" + ID);
+        return name.matches("settings|playback(-3ds)?|controller-mappings|game-" + ID);
     }
 
     /** Guards against values of the wrong type, which would crash the app each time it reads them. */
@@ -439,10 +527,10 @@ final class Backup {
             // Microphone use depends on a permission that a new install does not have yet.
             case "settings" -> value instanceof Boolean && !key.equals("mic");
             case "controller-mappings" -> value instanceof Integer;
-            case "playback" -> key.startsWith("collapsed-") ? value instanceof Boolean
+            case "playback", "playback-3ds" -> key.startsWith("collapsed-") ? value instanceof Boolean
                     : (key.startsWith("speed-") || key.equals("skin-opacity")) && value instanceof Number;
             default -> key.equals("skin") || key.startsWith("cheat") || key.startsWith("name-") ? value instanceof String
-                    : (key.startsWith("lock-") || key.equals("top-screen-only")) && value instanceof Boolean;
+                    : (key.startsWith("lock-") || key.equals("top-screen-only") || key.equals("compatible")) && value instanceof Boolean;
         };
     }
 
@@ -460,7 +548,7 @@ final class Backup {
                 if (current.contains(key) || !accepts(name, key, value)) continue;
                 if (value instanceof Boolean flag) editor.putBoolean(key, flag);
                 else if (value instanceof String text) editor.putString(key, text);
-                else if (name.equals("playback")) editor.putFloat(key, ((Number) value).floatValue());
+                else if (name.startsWith("playback")) editor.putFloat(key, ((Number) value).floatValue());
                 else editor.putInt(key, (Integer) value);
             }
             if (!editor.commit()) Logs.w("Could not restore " + name);

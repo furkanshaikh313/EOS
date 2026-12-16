@@ -16,3 +16,8 @@ dependencyResolutionManagement {
 
 rootProject.name = 'Eos3dsTest'
 include ':app'
+
+['threeds-core', 'zip-import'].each {
+    include ":$it"
+    project(":$it").projectDir = file("../../modules/$it")
+}

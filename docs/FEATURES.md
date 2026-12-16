@@ -13,6 +13,7 @@
 - NES, SNES, N64, Game Boy / Color, GBA, DS and Genesis
 - Touch controls, physical controllers and keyboards, with button remapping
 - Hold buttons, touch feedback, GBA motion controls
+- **3DS** (new, early): both screens, touch, circle pad, ZL and ZR, fast forward, built-in skins, and compatibility graphics for phones that show a black picture. Needs a 64-bit ARM phone with OpenGL ES 3.2 and decrypted games. No save states, cheats, microphone, C-stick, imported skins or button remapping there yet
 - DS touch screen, simulated or real microphone, one-screen mode, and a touch panel beside the big top screen
 - Fast forward at 1.5×, 2×, 3×, 4× or 8×, remembered per console, with an **FF** button on the controller (not on N64 or imported skins)
 - Screenshots, optional video smoothing

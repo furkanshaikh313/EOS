@@ -15,17 +15,21 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import org.eos.threeds.ThreeDs;
+import org.eos.zipimport.GameImport;
+import org.eos.zipimport.ImportException;
+
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Locale;
 
 /** Picks one 3DS game and opens it. The phone keeps a single copy, replaced by the next game. */
 public final class MainActivity extends Activity {
+    private static final String CIA = "A .cia game has to be installed first. Use a .3ds or .cci copy.";
+
     private TextView status;
     private Button choose, play, share;
     private CheckBox compatible;
@@ -71,7 +75,7 @@ public final class MainActivity extends Activity {
         column.addView(compatible, new LinearLayout.LayoutParams(-1, -2));
         status = text(column, "", 15);
         share = button(column, "Share log", this::shareLog);
-        text(column, "Use a decrypted copy of a game you own (.3ds, .cci, .cxi or .3dsx).\n\n"
+        text(column, "Use a decrypted copy of a game you own (.3ds, .cci, .cxi or .3dsx), or a .zip with one inside.\n\n"
                 + "Emulation by Azahar 2127.1.1 (GPLv3), azahar-emu.org", 12);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -112,54 +116,38 @@ public final class MainActivity extends Activity {
                 if (bytes >= 0 && !cursor.isNull(bytes)) size = cursor.getLong(bytes);
             }
         } catch (RuntimeException ignored) { /* Some file apps give no details. */ }
-        name = name.replaceAll("[/\\\\\\p{Cntrl}]", "_");
         String lower = name.toLowerCase(Locale.ROOT);
-        if (lower.endsWith(".cia")) {
-            status.setText("This is a .cia file, which has to be installed first. Use a .3ds or .cci copy.");
-            return;
-        }
-        if (!lower.matches(".*\\.(3ds|3dsx|app|axf|cci|cxi|elf|zcci|zcxi|z3dsx)")) {
-            status.setText("That is not a 3DS game file. If it is a .zip or .7z, extract it first.");
-            return;
-        }
-        copy(uri, name, size);
+        boolean zip = lower.endsWith(".zip");
+        if (lower.endsWith(".cia")) status.setText(CIA);
+        else if (lower.matches(".*\\.(7z|rar)")) {
+            status.setText("Only .zip files can be opened directly. Extract this one first, then choose the game inside.");
+        } else if (!zip && !new GameImport(folder(), ThreeDs.extensions()).accepts(name)) {
+            status.setText("That is not a 3DS game file.");
+        } else copy(uri, name, size, zip);
     }
 
-    private void copy(Uri uri, String name, long size) {
-        File old = game(), part = new File(folder(), "new.part"), target = new File(folder(), name);
-        long room = folder().getUsableSpace() - 300_000_000L;
-        boolean swap = size > room; // Remove the previous copy first only when both cannot fit.
-        if (swap && size > room + (old == null ? 0 : old.length())) {
-            status.setText(String.format(Locale.US, "Not enough space. This game needs %.1f GB free.", size / 1e9 + .3));
-            return;
-        }
+    private void copy(Uri uri, String name, long size, boolean zip) {
         copying = true;
+        status.setText("Copying…");
         refresh();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         new Thread(() -> {
             String outcome;
+            File old = game();
+            GameImport importer = new GameImport(folder(), ThreeDs.extensions())
+                    // The previous game goes early only when the phone cannot hold both.
+                    .makeRoom(old == null ? 0 : old.length(), () -> old != null && old.delete())
+                    .progress((percent, bytes) -> runOnUiThread(() -> status.setText(
+                            percent < 0 ? "Copying… " + bytes / 1_000_000 + " MB" : "Copying… " + percent + "%")));
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IOException("The file could not be opened.");
-                if (swap && old != null) Files.delete(old.toPath());
-                try (FileOutputStream out = new FileOutputStream(part)) {
-                    byte[] buffer = new byte[1 << 20];
-                    long done = 0, told = 0;
-                    for (int count; (count = in.read(buffer)) > 0; ) {
-                        out.write(buffer, 0, count);
-                        done += count;
-                        if (done - told > 20_000_000) {
-                            told = done;
-                            String progress = size > 0 ? "Copying… " + done * 100 / size + "%" : "Copying… " + done / 1_000_000 + " MB";
-                            runOnUiThread(() -> status.setText(progress));
-                        }
-                    }
-                }
-                if (old != null && old.exists()) Files.delete(old.toPath());
-                Files.move(part.toPath(), target.toPath());
-                outcome = encrypted(target) ? "Ready, but this copy looks encrypted, so it may not open. A decrypted copy is needed."
-                        : "Ready. Tap Play.";
+                File game = zip ? importer.fromZip(in, size) : importer.fromFile(in, name, size);
+                if (old != null && !old.equals(game)) old.delete();
+                outcome = ThreeDs.encrypted(game)
+                        ? "Ready, but this copy looks encrypted, so it may not open. A decrypted copy is needed." : "Ready. Tap Play.";
+            } catch (ImportException error) {
+                outcome = explain(error);
             } catch (IOException | RuntimeException error) {
-                part.delete();
                 outcome = "The game could not be copied: " + error.getMessage();
             }
             String message = outcome;
@@ -172,34 +160,24 @@ public final class MainActivity extends Activity {
         }).start();
     }
 
-    /** Reads the flag in the game's header that says its contents are not encrypted. */
-    private static boolean encrypted(File file) {
-        try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
-            long start = 0;
-            if ("NCSD".equals(magic(in, 0x100))) {
-                in.seek(0x120);
-                start = Integer.toUnsignedLong(Integer.reverseBytes(in.readInt())) * 0x200;
-            }
-            if (!"NCCH".equals(magic(in, start + 0x100))) return false;
-            in.seek(start + 0x18f);
-            return (in.readByte() & 4) == 0;
-        } catch (IOException unreadable) {
-            return false;
+    private static String explain(ImportException error) {
+        switch (error.reason) {
+            case PASSWORD: return "This .zip has a password. Extract it first, then choose the game inside.";
+            case DAMAGED: return "This .zip could not be read. It may be damaged. Try extracting it first.";
+            case NESTED_ARCHIVE: return "This .zip holds another archive. Extract it first.";
+            case NO_SPACE: return error.neededBytes < 0 ? "There is not enough space on this phone."
+                    : String.format(Locale.US, "Not enough space. This game needs %.1f GB free.", error.neededBytes / 1e9);
+            default:
+                for (String name : error.names) if (name.toLowerCase(Locale.ROOT).endsWith(".cia")) return CIA;
+                return "There is no 3DS game inside this .zip.";
         }
-    }
-
-    private static String magic(RandomAccessFile in, long at) throws IOException {
-        byte[] bytes = new byte[4];
-        in.seek(at);
-        in.readFully(bytes);
-        return new String(bytes, StandardCharsets.US_ASCII);
     }
 
     private void shareLog() {
         try {
             String text = new String(Files.readAllBytes(log(this).toPath()), StandardCharsets.UTF_8);
             if (text.length() > 60000) text = text.substring(0, 20000) + "\n…\n" + text.substring(text.length() - 40000);
-            text = "EOS 3DS Test 0.1, " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + "\n" + text;
+            text = "EOS 3DS Test 0.3, " + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + "\n" + text;
             startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(Intent.EXTRA_TEXT, text), "Share log"));
         } catch (IOException | RuntimeException error) {

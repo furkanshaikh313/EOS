@@ -45,6 +45,7 @@ final class ControllerSkin {
             } catch (IllegalArgumentException invalid) {
                 throw new IOException("The skin is for an unsupported system.");
             }
+            if (console == Console.N3DS) throw new IOException("3DS games use the built-in skins.");
             if (select(info, false, false) == null && select(info, true, false) == null
                     && select(info, false, true) == null && select(info, true, true) == null) {
                 throw new IOException("The skin does not have a supported phone or tablet layout.");

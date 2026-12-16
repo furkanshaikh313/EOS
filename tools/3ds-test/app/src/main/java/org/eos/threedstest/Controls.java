@@ -10,13 +10,16 @@ import android.util.SparseArray;
 import android.view.MotionEvent;
 import android.view.View;
 
+import org.eos.threeds.ThreeDs;
+
+import static org.eos.threeds.ThreeDs.*;
+
 import java.util.ArrayList;
 
 /** Plain buttons, the speed readout, and the 3DS touch screen. */
 @SuppressLint("ViewConstructor")
 final class Controls extends View {
-    private static final int B = 0, Y = 1, SELECT = 2, START = 3, UP = 4, DOWN = 5, LEFT = 6, RIGHT = 7, A = 8, X = 9,
-            L = 10, R = 11, ZL = 12, ZR = 13, CIRCLE = -1, PAD = -2, SCREEN = -3, QUIT = -4, LIMIT = -5;
+    private static final int CIRCLE = -1, PAD = -2, SCREEN = -3, QUIT = -4, LIMIT = -5;
 
     private record Control(int id, String label, RectF area, boolean round) {}
     private record Finger(Control control, float x, float y) {}
@@ -67,25 +70,25 @@ final class Controls extends View {
         boolean wide = w > h;
         float tall = wide ? h : Math.min(h * .56f, w / shape), across = tall * shape;
         picture.set(Math.round((w - across) / 2), wide ? 0 : bar, Math.round((w + across) / 2), Math.round((wide ? 0 : bar) + tall));
-        PlayActivity.picture((int) picture.left, (int) picture.top, (int) picture.right, (int) picture.bottom);
+        ThreeDs.picture((int) picture.left, (int) picture.top, (int) picture.right, (int) picture.bottom);
         float side = wide ? picture.left : w / 2, left = side / 2, right = w - side / 2;
         float top = wide ? bar : picture.bottom, height = h - top, size = Math.min(48 * dp, Math.min(side * .28f, height * .16f));
         add(QUIT, "Quit", 34 * dp, bar / 2, 60 * dp, 30 * dp, false);
         add(LIMIT, unlimited ? "Limit speed" : "Max speed", w - 54 * dp, bar / 2, 100 * dp, 30 * dp, false);
         float shoulder = top + size * .6f;
-        add(ZL, "ZL", left - size * .75f, shoulder, size * 1.3f, size * .7f, false);
-        add(L, "L", left + size * .75f, shoulder, size * 1.3f, size * .7f, false);
-        add(R, "R", right - size * .75f, shoulder, size * 1.3f, size * .7f, false);
-        add(ZR, "ZR", right + size * .75f, shoulder, size * 1.3f, size * .7f, false);
+        add(BUTTON_ZL, "ZL", left - size * .75f, shoulder, size * 1.3f, size * .7f, false);
+        add(BUTTON_L, "L", left + size * .75f, shoulder, size * 1.3f, size * .7f, false);
+        add(BUTTON_R, "R", right - size * .75f, shoulder, size * 1.3f, size * .7f, false);
+        add(BUTTON_ZR, "ZR", right + size * .75f, shoulder, size * 1.3f, size * .7f, false);
         add(CIRCLE, "", left, top + height * .38f, size * 2.2f, size * 2.2f, true);
         add(PAD, "", left, top + height * .78f, size * 2.1f, size * 2.1f, false);
         float y = top + height * .42f, gap = size * .86f;
-        add(X, "X", right, y - gap, size, size, true);
-        add(B, "B", right, y + gap, size, size, true);
-        add(Y, "Y", right - gap, y, size, size, true);
-        add(A, "A", right + gap, y, size, size, true);
-        add(SELECT, "Select", right - size * .85f, top + height * .82f, size * 1.5f, size * .7f, false);
-        add(START, "Start", right + size * .85f, top + height * .82f, size * 1.5f, size * .7f, false);
+        add(BUTTON_X, "X", right, y - gap, size, size, true);
+        add(BUTTON_B, "B", right, y + gap, size, size, true);
+        add(BUTTON_Y, "Y", right - gap, y, size, size, true);
+        add(BUTTON_A, "A", right + gap, y, size, size, true);
+        add(BUTTON_SELECT, "Select", right - size * .85f, top + height * .82f, size * 1.5f, size * .7f, false);
+        add(BUTTON_START, "Start", right + size * .85f, top + height * .82f, size * 1.5f, size * .7f, false);
         send();
         invalidate();
     }
@@ -150,7 +153,7 @@ final class Controls extends View {
                 if (finger.control.id == QUIT) quit.run();
                 if (finger.control.id == LIMIT) {
                     unlimited = !unlimited;
-                    PlayActivity.unlimited(unlimited);
+                    ThreeDs.unlimited(unlimited);
                     arrange();
                 }
             }
@@ -183,10 +186,10 @@ final class Controls extends View {
                     y = (int) (down / length * 32767);
                 }
                 case PAD -> {
-                    if (across < -.33f) held |= 1 << LEFT;
-                    if (across > .33f) held |= 1 << RIGHT;
-                    if (down < -.33f) held |= 1 << UP;
-                    if (down > .33f) held |= 1 << DOWN;
+                    if (across < -.33f) held |= 1 << BUTTON_LEFT;
+                    if (across > .33f) held |= 1 << BUTTON_RIGHT;
+                    if (down < -.33f) held |= 1 << BUTTON_UP;
+                    if (down > .33f) held |= 1 << BUTTON_DOWN;
                 }
                 case SCREEN -> {
                     touching = true;
@@ -196,6 +199,6 @@ final class Controls extends View {
                 default -> { if (finger.control.id >= 0) held |= 1 << finger.control.id; }
             }
         }
-        PlayActivity.input(held, x, y, touching, touchX, touchY);
+        ThreeDs.input(held, x, y, touching, touchX, touchY);
     }
 }

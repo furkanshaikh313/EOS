@@ -9,6 +9,7 @@ enum Console {
     GBC("GB / GBC", "Game Boy and Game Boy Color", "gambatte", 0xffdbdf92, "gb gbc"),
     GBA("GBA", "Game Boy Advance", "vbam", 0xff99baff, "gba"),
     DS("DS", "Nintendo DS", "melondsds", 0xff88dfd7, "ds nds"),
+    N3DS("3DS", "Nintendo 3DS", "azahar", 0xffff9f9f, "3ds cci cxi 3dsx zcci zcxi z3dsx"),
     GENESIS("Genesis", "Sega Genesis", "genesis_plus_gx", 0xffffba94, "gen bin md smd");
 
     final String label, title, core;
@@ -22,6 +23,9 @@ enum Console {
         this.accent = accent;
         this.extensions = " " + extensions + " ";
     }
+
+    /** The largest game file. 3DS cartridges go up to 4 GB. */
+    long maxSize() { return this == N3DS ? 5L << 30 : 512L << 20; }
 
     String libraryName() {
         return "lib" + core + "_libretro_android.so";

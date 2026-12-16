@@ -22,6 +22,13 @@
             android:exported="false"
             android:process=":emulation"
             tools:targetApi="33" />
+        <activity
+            android:name=".ThreeDsActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
+            android:enableOnBackInvokedCallback="true"
+            android:exported="false"
+            android:process=":threeds"
+            tools:targetApi="33" />
         <activity android:name=".LibraryActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

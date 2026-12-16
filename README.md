@@ -18,7 +18,7 @@ If `adb` is unavailable on your PATH, use `& ./.android-toolchain/sdk/platform-t
 
 The Gradle wrapper version is 8.14.3. If a direct `gradlew` invocation reports `Unsupported class file major version 69`, set `JAVA_HOME` to JDK 17 or 21 in that shell. Set the same JDK under **Gradle JDK** if you build from Android Studio.
 
-On macOS or Linux, use `./gradlew :app:assembleDebug :app:lintDebug` with that JDK. The core fetcher also runs under PowerShell 7 on macOS and Linux with `curl` installed. It installs seven Libretro libraries for each ABI under `app/src/main/jniLibs`. The debug build packages those libraries and can run offline after installation.
+On macOS or Linux, use `./gradlew :app:assembleDebug :app:lintDebug` with that JDK. The core fetcher also runs under PowerShell 7 on macOS and Linux with `curl` installed. It installs seven Libretro libraries for each ABI under `app/src/main/jniLibs`, and the 3DS core, which is 64-bit ARM only, in `modules/threeds-core`. The debug build packages those libraries and can run offline after installation.
 
 ## Play and manage games
 
@@ -40,6 +40,7 @@ On macOS or Linux, use `./gradlew :app:assembleDebug :app:lintDebug` with that J
 | Game Boy / Color | [Gambatte](https://github.com/libretro/gambatte-libretro) | `.gb`, `.gbc` |
 | Game Boy Advance | [VBA-M](https://github.com/libretro/vbam-libretro) | `.gba` |
 | Nintendo DS | [melonDS DS](https://github.com/JesseTG/melonds-ds) | `.nds` |
+| Nintendo 3DS | [Azahar](https://azahar-emu.org) | `.3ds`, `.cci`, `.cxi`, `.3dsx` (decrypted) |
 | Genesis / Mega Drive | [Genesis Plus GX](https://github.com/libretro/Genesis-Plus-GX) | `.gen`, `.bin`, `.md`, `.smd` |
 
 This port covers the local library and gameplay. Delta Sync and its version history, RetroAchievements, app icon variants, AirPlay, Handoff, marketplace and Patreon integrations, event downloads, and Nintendo DS online services are outside the current implementation.

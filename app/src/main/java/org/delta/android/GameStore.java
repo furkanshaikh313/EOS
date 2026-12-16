@@ -12,6 +12,9 @@ import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.util.AtomicFile;
 
+import org.eos.threeds.ThreeDs;
+
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -25,16 +28,19 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.LongConsumer;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipInputStream;
 
 final class GameStore extends SQLiteOpenHelper {
-    static final long MAX_ROM = 512L * 1024 * 1024;
     static final int MAX_STATE = 128 * 1024 * 1024;
     // Reserved save-state slots. Other slots belong to the user.
     static final String AUTO = "auto", AUTO_OLD = "auto2", UNDO = "undo", BACKUP = "backup-";
     private static final int MAX_ARCHIVE_ENTRIES = 512;
     private static final long MAX_ARCHIVE_BYTES = 1024L * 1024 * 1024;
+    private static final long PROGRESS_STEP = 16L * 1024 * 1024, SPARE_SPACE = 300L * 1000 * 1000;
+    private static final String PARTIAL = ".part", CIA = "A .cia game has to be installed on a 3DS first. Use a .3ds or .cci copy.";
     private static final OutputStream DISCARD = new OutputStream() {
         @Override public void write(int ignored) {}
         @Override public void write(byte[] bytes, int offset, int length) {}
@@ -102,6 +108,8 @@ final class GameStore extends SQLiteOpenHelper {
 
     File rom(Game game) { return new File(directory("roms"), game.id() + "." + game.extension()); }
     File systemDirectory() { return directory("system"); }
+    /** The 3DS core keeps every game's saves here in its own layout, as a 3DS does on its SD card. */
+    File threeDsDirectory() { return directory("threeds"); }
     File saveDirectory(Game game) { return directory("saves/" + game.id()); }
     File battery(Game game) { return new File(saveDirectory(game), "battery.sav"); }
     File clock(Game game) { return new File(saveDirectory(game), "clock.rtc"); }
@@ -163,16 +171,23 @@ final class GameStore extends SQLiteOpenHelper {
 
     record ImportResult(int added, int duplicates, List<String> errors) {}
 
-    synchronized ImportResult importDocuments(List<Uri> uris) {
+    /** An import that was cut off by Android leaves its unfinished copy, which can be gigabytes. */
+    synchronized void removePartial() {
+        File[] files = directory("roms").listFiles((folder, name) -> name.endsWith(PARTIAL));
+        if (files != null) for (File file : files) if (!file.delete()) Logs.w("Could not remove an unfinished import");
+    }
+
+    /** @param progress told how many bytes of the current game are copied, for large games */
+    synchronized ImportResult importDocuments(List<Uri> uris, LongConsumer progress) {
         List<String> errors = new ArrayList<>();
         int[] counts = new int[2];
         for (Uri uri : uris) {
             String name = displayName(uri);
             try (InputStream source = open(uri)) {
                 if ("zip".equals(Console.extension(name))) {
-                    importArchive(source, counts, errors);
+                    importArchive(source, counts, errors, progress);
                 } else {
-                    counts[importRom(source, name, MAX_ROM) ? 0 : 1]++;
+                    counts[importRom(source, name, errors, progress) ? 0 : 1]++;
                 }
             } catch (IOException | RuntimeException error) {
                 errors.add(name + " — " + error.getMessage());
@@ -181,10 +196,11 @@ final class GameStore extends SQLiteOpenHelper {
         return new ImportResult(counts[0], counts[1], errors);
     }
 
-    private void importArchive(InputStream source, int[] counts, List<String> errors) throws IOException {
+    private void importArchive(InputStream source, int[] counts, List<String> errors, LongConsumer progress) throws IOException {
         try (ZipInputStream zip = new ZipInputStream(source)) {
             long remaining = MAX_ARCHIVE_BYTES;
             int entries = 0, supported = 0;
+            boolean cia = false;
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
                 if (entries == 0 && entry.getName().equals(Backup.MANIFEST)) {
@@ -193,23 +209,31 @@ final class GameStore extends SQLiteOpenHelper {
                 if (++entries > MAX_ARCHIVE_ENTRIES) throw new IOException("Archive has too many entries");
                 String path = entry.getName().replace('\\', '/');
                 String name = path.substring(path.lastIndexOf('/') + 1);
-                LimitedInput entryInput = new LimitedInput(zip, Math.min(MAX_ROM, remaining));
-                if (!entry.isDirectory() && !path.startsWith("__MACOSX/") && !name.startsWith(".")
-                        && Console.forFile(name) != null) {
+                Console console = Console.forFile(name);
+                boolean install = "cia".equals(Console.extension(name));
+                // A 3DS game may be larger than everything else together. Free space is its limit.
+                boolean large = console == Console.N3DS || install;
+                LimitedInput entryInput = new LimitedInput(zip, large ? Console.N3DS.maxSize() : Math.min(Console.DS.maxSize(), remaining));
+                cia |= install;
+                if (!entry.isDirectory() && !path.startsWith("__MACOSX/") && !name.startsWith(".") && console != null) {
                     supported++;
                     try {
-                        counts[importRom(entryInput, name, MAX_ROM) ? 0 : 1]++;
+                        counts[importRom(entryInput, name, errors, progress) ? 0 : 1]++;
                     } catch (IOException | RuntimeException error) {
-                        if (entryInput.exceeded) throw error;
+                        if (entryInput.exceeded || error instanceof ZipException || error instanceof EOFException) throw error;
                         errors.add(name + " — " + error.getMessage());
                     }
                 }
                 // Bound decompression of ignored members too. ZipInputStream.closeEntry drains them.
-                transfer(entryInput, DISCARD, MAX_ROM);
-                remaining -= entryInput.count;
+                transfer(entryInput, DISCARD, Long.MAX_VALUE);
+                if (!large) remaining -= entryInput.count;
                 zip.closeEntry();
             }
-            if (supported == 0) throw new IOException("No supported games in the ZIP");
+            if (supported == 0) throw new IOException(cia ? CIA : "No supported games in the ZIP");
+        } catch (ZipException | EOFException error) {
+            throw new IOException(String.valueOf(error.getMessage()).toLowerCase(Locale.ROOT).contains("encrypted")
+                    ? "This ZIP has a password. Extract it first, then import the game inside."
+                    : "This ZIP is damaged or incomplete.", error);
         }
     }
 
@@ -241,10 +265,10 @@ final class GameStore extends SQLiteOpenHelper {
         }
     }
 
-    private boolean importRom(InputStream source, String name, long limit) throws IOException {
+    private boolean importRom(InputStream source, String name, List<String> errors, LongConsumer progress) throws IOException {
         Console console = Console.forFile(name);
-        if (console == null) throw new IOException("Unsupported game format");
-        File temporary = File.createTempFile("rom-", ".part", directory("roms"));
+        if (console == null) throw new IOException("cia".equals(Console.extension(name)) ? CIA : "Unsupported game format");
+        File temporary = File.createTempFile("rom-", PARTIAL, directory("roms"));
         try {
             MessageDigest sha1;
             try {
@@ -253,7 +277,7 @@ final class GameStore extends SQLiteOpenHelper {
                 throw new IllegalStateException(impossible);
             }
             try (DigestOutputStream out = new DigestOutputStream(new FileOutputStream(temporary), sha1)) {
-                if (transfer(source, out, limit) == 0) throw new IOException("Empty game file");
+                if (copyRom(source, out, console.maxSize(), temporary, progress) == 0) throw new IOException("Empty game file");
             }
             StringBuilder identifier = new StringBuilder(40);
             for (byte value : sha1.digest()) identifier.append(String.format(Locale.ROOT, "%02x", value & 255));
@@ -270,6 +294,9 @@ final class GameStore extends SQLiteOpenHelper {
                 if (metadata[0] != null && !metadata[0].trim().isEmpty()) title = metadata[0];
                 artwork = metadata[1];
             }
+            if (console == Console.N3DS && ThreeDs.encrypted(temporary)) {
+                errors.add(name + " — added, but this copy looks encrypted, so it will probably not open. Use a decrypted copy.");
+            }
             Game game = new Game(id, title.isEmpty() ? name : title, console, Console.extension(name), artwork, 0);
             File destination = rom(game);
             Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING);
@@ -283,6 +310,22 @@ final class GameStore extends SQLiteOpenHelper {
         } finally {
             Files.deleteIfExists(temporary.toPath());
         }
+    }
+
+    /** Copies a game, stopping before it fills the phone. */
+    private static long copyRom(InputStream input, OutputStream output, long limit, File target, LongConsumer progress) throws IOException {
+        byte[] buffer = new byte[256 * 1024];
+        long total = 0, next = PROGRESS_STEP;
+        for (int read; (read = input.read(buffer)) != -1;) {
+            total += read;
+            if (total > limit) throw new IOException("File exceeds the allowed size");
+            output.write(buffer, 0, read);
+            if (total < next) continue;
+            next = total + PROGRESS_STEP;
+            if (target.getUsableSpace() < SPARE_SPACE) throw new IOException("There is not enough free space on this phone for this game.");
+            progress.accept(total);
+        }
+        return total;
     }
 
     private void insert(Game game) {

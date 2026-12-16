@@ -1,4 +1,4 @@
-// A small Libretro host for one question: how fast does a 3DS core run on this phone?
+// A small Libretro host for the Azahar 3DS core.
 // One native thread owns the core and its OpenGL context, and draws straight to the window.
 #include <jni.h>
 #include <EGL/egl.h>
@@ -30,10 +30,12 @@ std::condition_variable changed;
 std::thread worker;
 ANativeWindow* window = nullptr;
 bool windowNew = false, windowBusy = false, quit = false, paused = false, compatible = false;
-std::string failure, corePath, romPath, systemDir, saveDir;
+// Found by name, so it loads whether or not Android unpacks the app's libraries.
+const std::string corePath = "libazahar_libretro.so";
+std::string failure, romPath, systemDir, saveDir;
 
 std::atomic<int> buttons{0}, stickX{0}, stickY{0}, touchX{0}, touchY{0}, rect[4];
-std::atomic<bool> touching{false}, unlimited{false}, ready{false}, ended{false};
+std::atomic<bool> touching{false}, unlimited{false}, muted{false}, ready{false}, ended{false};
 std::atomic<float> speed{0}, busy{0}, aspect{400.f / 480.f};
 
 std::map<std::string, std::string> options;
@@ -56,7 +58,7 @@ long logged = 0;
 void writeLog(int priority, const char* format, va_list arguments) {
     char line[1024];
     vsnprintf(line, sizeof line, format, arguments);
-    __android_log_write(priority, "Eos3ds", line);
+    __android_log_write(priority, "ThreeDs", line);
     std::lock_guard<std::mutex> guard(logLock);
     if (!logFile || logged > 400000) return;
     const auto length = strlen(line);
@@ -249,7 +251,11 @@ size_t sound(const int16_t* data, size_t frames) {
             AAudioStreamBuilder_delete(builder);
         }
     }
-    if (audio && !unlimited) AAudioStream_write(audio, data, static_cast<int32_t>(frames), 0);
+    if (audio && !unlimited && !muted &&
+        AAudioStream_write(audio, data, static_cast<int32_t>(frames), 0) == AAUDIO_ERROR_DISCONNECTED) {
+        AAudioStream_close(audio); // Headphones came or went. The next sound opens the new output.
+        audio = nullptr;
+    }
     return frames;
 }
 void soundOne(int16_t left, int16_t right) { const int16_t both[] = {left, right}; sound(both, 1); }
@@ -418,20 +424,19 @@ std::string text(JNIEnv* env, jstring value) {
 }
 }
 
-#define NATIVE(type, name) extern "C" JNIEXPORT type JNICALL Java_org_eos_threedstest_PlayActivity_##name
+#define NATIVE(type, name) extern "C" JNIEXPORT type JNICALL Java_org_eos_threeds_ThreeDs_native##name
 
-NATIVE(void, open)(JNIEnv* env, jclass, jstring core, jstring rom, jstring system, jstring save, jstring log,
+NATIVE(void, Open)(JNIEnv* env, jclass, jstring rom, jstring system, jstring save, jstring log,
                    jboolean compatibility) {
     if (worker.joinable()) return;
     compatible = compatibility;
-    corePath = text(env, core);
     romPath = text(env, rom);
     systemDir = text(env, system);
     saveDir = text(env, save);
     logFile = fopen(text(env, log).c_str(), "a");
     worker = std::thread(run);
 }
-NATIVE(void, surface)(JNIEnv* env, jclass, jobject surface) {
+NATIVE(void, Surface)(JNIEnv* env, jclass, jobject surface) {
     std::unique_lock<std::mutex> guard(lock);
     auto* old = window;
     window = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
@@ -441,27 +446,28 @@ NATIVE(void, surface)(JNIEnv* env, jclass, jobject surface) {
     if (!window) changed.wait_for(guard, std::chrono::seconds(2), [] { return !windowBusy || ended; });
     if (old) ANativeWindow_release(old);
 }
-NATIVE(void, pause)(JNIEnv*, jclass, jboolean value) {
+NATIVE(void, Pause)(JNIEnv*, jclass, jboolean value) {
     std::lock_guard<std::mutex> guard(lock);
     paused = value;
     changed.notify_all();
 }
-NATIVE(void, picture)(JNIEnv*, jclass, jint l, jint t, jint r, jint b) { rect[0] = l; rect[1] = t; rect[2] = r; rect[3] = b; }
-NATIVE(void, input)(JNIEnv*, jclass, jint held, jint x, jint y, jboolean touch, jint tx, jint ty) {
+NATIVE(void, Picture)(JNIEnv*, jclass, jint l, jint t, jint r, jint b) { rect[0] = l; rect[1] = t; rect[2] = r; rect[3] = b; }
+NATIVE(void, Input)(JNIEnv*, jclass, jint held, jint x, jint y, jboolean touch, jint tx, jint ty) {
     buttons = held; stickX = x; stickY = y; touchX = tx; touchY = ty; touching = touch;
 }
-NATIVE(void, unlimited)(JNIEnv*, jclass, jboolean value) { unlimited = value; }
-NATIVE(jfloatArray, stats)(JNIEnv* env, jclass) {
+NATIVE(void, Unlimited)(JNIEnv*, jclass, jboolean value) { unlimited = value; }
+NATIVE(void, Mute)(JNIEnv*, jclass, jboolean value) { muted = value; }
+NATIVE(jfloatArray, Stats)(JNIEnv* env, jclass) {
     const jfloat values[] = {speed, busy, aspect, ready ? 1.f : 0.f, ended ? 1.f : 0.f};
     auto result = env->NewFloatArray(5);
     env->SetFloatArrayRegion(result, 0, 5, values);
     return result;
 }
-NATIVE(jstring, failure)(JNIEnv* env, jclass) {
+NATIVE(jstring, Failure)(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> guard(lock);
     return failure.empty() ? nullptr : env->NewStringUTF(failure.c_str());
 }
-NATIVE(void, close)(JNIEnv*, jclass) {
+NATIVE(void, Close)(JNIEnv*, jclass) {
     {
         std::lock_guard<std::mutex> guard(lock);
         quit = true;

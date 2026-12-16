@@ -10,11 +10,11 @@ It began as an Android port of [Delta](https://github.com/rileytestut/Delta), th
 | --- | --- |
 | App name | EOS |
 | Application ID | `org.delta.android` |
-| Version | 1.4.5 (version code 5) |
+| Version | 1.5 (version code 6) |
 | Android | 8.0 (API 26) and newer, target API 36 |
 | Processors | `arm64-v8a`, `x86_64` |
 | Language | Java 17, plus one C++ file for the core bridge |
-| Systems | NES, SNES, N64, GB/GBC, GBA, DS, Genesis |
+| Systems | NES, SNES, N64, GB/GBC, GBA, DS, 3DS, Genesis |
 
 **The application ID still says `delta` on purpose.** Changing it would make Android treat EOS as a different app, so existing users would lose their games and saves.
 
@@ -42,6 +42,7 @@ It began as an Android port of [Delta](https://github.com/rileytestut/Delta), th
 
 - EOS includes no games and no BIOS files. Never commit either.
 - The app is under the [GNU AGPL v3](../COPYING), inherited from Delta. Anyone who receives an APK must be able to get the matching source.
+- The 3DS core, Azahar, is GPLv3, which is compatible with EOS's license.
 - The cores are fetched separately and have their own licenses. **Snes9x and Genesis Plus GX do not allow commercial use**, so a build containing them cannot be sold.
 - Delta's own artwork, including its "Standard" skins, belongs to its creator and is not bundled in the app. The Retro skin is original drawing code.
 - EOS is not affiliated with Delta or any console maker.

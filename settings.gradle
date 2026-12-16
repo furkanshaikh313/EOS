@@ -15,4 +15,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = 'DeltaAndroid'
-include ':app'
+include ':app', ':threeds-core'
+project(':threeds-core').projectDir = file('modules/threeds-core')

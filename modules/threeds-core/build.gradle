@@ -1,0 +1,27 @@
+// No dependencies. The app that uses this must apply the Android Gradle plugin, 8.9 or newer.
+plugins { id 'com.android.library' }
+
+android {
+    namespace 'org.eos.threeds'
+    compileSdk 36
+    ndkVersion '28.2.13676358'
+    defaultConfig {
+        minSdk 26
+        ndk { abiFilters 'arm64-v8a' } // The only Android build of the Azahar core.
+        externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=Release' } }
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
+    packaging { jniLibs { keepDebugSymbols += ['**/libazahar_libretro.so'] } }
+}
+
+def core = file('src/main/jniLibs/arm64-v8a/libazahar_libretro.so')
+tasks.named('preBuild') {
+    doFirst {
+        if (!core.isFile()) throw new GradleException("The Azahar core is missing. Run ${file('fetch-core.ps1')} first.")
+    }
+}

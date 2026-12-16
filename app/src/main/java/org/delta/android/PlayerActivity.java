@@ -47,7 +47,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         SensorEventListener {
     private static final int CREATE_SCREENSHOT = 10;
     private static final float[] SPEEDS = {1.5f, 2, 3, 4, 8};
-    private static final int QUICK_SAVE = 16, QUICK_LOAD = 17, FAST_FORWARD = 18, PAUSE = 19;
+    static final int QUICK_SAVE = 16, QUICK_LOAD = 17, FAST_FORWARD = 18, PAUSE = 19;
     private static final ExecutorService SKIN_LOADER = Executors.newSingleThreadExecutor();
     private static final ExecutorService CHEAT_LOOKUP = Executors.newSingleThreadExecutor();
     private static final int[] MAPPING_IDS = {PlayerView.UP, PlayerView.DOWN, PlayerView.LEFT, PlayerView.RIGHT,
@@ -114,7 +114,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         if (inputManager != null) inputManager.registerInputDeviceListener(this, null);
         info = GameInfo.detect(game.console(), store.rom(game));
         build();
-        hideBars(getResources().getConfiguration());
+        hideBars(this, getResources().getConfiguration());
         loadCollapsed(getResources().getConfiguration());
         screen.opacity(playback.getFloat("skin-opacity", .6f));
         loadSkin(getResources().getConfiguration());
@@ -160,7 +160,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     @Override public void onConfigurationChanged(Configuration current) {
         super.onConfigurationChanged(current);
         clearInput();
-        hideBars(current);
+        hideBars(this, current);
         loadCollapsed(current);
         loadSkin(current);
     }
@@ -198,9 +198,9 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         tab.setContentDescription(collapsed ? "Show control panel" : "Hide control panel");
     }
 
-    private void hideBars(Configuration configuration) {
+    static void hideBars(Activity activity, Configuration configuration) {
         if (Build.VERSION.SDK_INT < 30) return;
-        var bars = getWindow().getInsetsController();
+        var bars = activity.getWindow().getInsetsController();
         if (bars == null) return;
         int type = android.view.WindowInsets.Type.systemBars();
         if (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
@@ -879,8 +879,29 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         if (!ready || inMenu) return super.dispatchKeyEvent(event);
-        int code = event.getKeyCode();
-        int fallback = switch (code) {
+        int code = event.getKeyCode(), fallback = defaultButton(code);
+        int mapped = controllerSettings.getInt(keyMappingPrefix(event.getDevice()) + code, fallback);
+        if (mapped < 0) return super.dispatchKeyEvent(event);
+        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+        if (mapped >= QUICK_SAVE) {
+            if (down && event.getRepeatCount() == 0) {
+                if (mapped == QUICK_SAVE) save("quick");
+                else if (mapped == QUICK_LOAD) load("quick");
+                else if (mapped == PAUSE) pauseMenu();
+            }
+            if (mapped == FAST_FORWARD) session.fast(down || fast);
+        } else {
+            setController(event.getDeviceId());
+            int bit = 1 << mapped;
+            physicalButtons = down ? physicalButtons | bit : physicalButtons & ~bit;
+            sendInput();
+        }
+        return true;
+    }
+
+    /** What a key or controller button does until the player maps it, or -1. */
+    static int defaultButton(int code) {
+        return switch (code) {
             case KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_Z -> PlayerView.A;
             case KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_X -> PlayerView.B;
             case KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_A -> PlayerView.X;
@@ -901,23 +922,6 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
             case KeyEvent.KEYCODE_BUTTON_MODE, KeyEvent.KEYCODE_ESCAPE -> PAUSE;
             default -> -1;
         };
-        int mapped = controllerSettings.getInt(keyMappingPrefix(event.getDevice()) + code, fallback);
-        if (mapped < 0) return super.dispatchKeyEvent(event);
-        boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
-        if (mapped >= QUICK_SAVE) {
-            if (down && event.getRepeatCount() == 0) {
-                if (mapped == QUICK_SAVE) save("quick");
-                else if (mapped == QUICK_LOAD) load("quick");
-                else if (mapped == PAUSE) pauseMenu();
-            }
-            if (mapped == FAST_FORWARD) session.fast(down || fast);
-        } else {
-            setController(event.getDeviceId());
-            int bit = 1 << mapped;
-            physicalButtons = down ? physicalButtons | bit : physicalButtons & ~bit;
-            sendInput();
-        }
-        return true;
     }
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
@@ -939,7 +943,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         return true;
     }
 
-    private static int axis(MotionEvent event, int axis) {
+    static int axis(MotionEvent event, int axis) {
         float value = event.getAxisValue(axis);
         if (event.getDevice() == null) return 0;
         InputDevice.MotionRange range = event.getDevice().getMotionRange(axis, event.getSource());

@@ -5,5 +5,5 @@ $env:JAVA_HOME = (Get-ChildItem -LiteralPath $toolchain -Directory -Filter 'jdk-
 $env:ANDROID_HOME = Join-Path $toolchain 'sdk'
 $env:GRADLE_USER_HOME = Join-Path $toolchain 'gradle-home'
 $gradle = (Get-ChildItem -Path (Join-Path $toolchain 'gradle-*/bin/gradle.bat') | Select-Object -First 1).FullName
-& $gradle -p $PSScriptRoot ':app:assembleDebug' ':app:lintDebug' --offline
+& $gradle -p $PSScriptRoot ':app:assembleDebug' ':app:lintDebug' ':zip-import:check' ':threeds-core:assembleRelease' --offline
 exit $LASTEXITCODE

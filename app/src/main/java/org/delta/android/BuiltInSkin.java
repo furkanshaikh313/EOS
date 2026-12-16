@@ -86,6 +86,8 @@ enum BuiltInSkin {
                     0xffbfc0ce, 0xff3a3570, 0xffbfc0ce, 0xff2d2960);
             case DS -> new Theme(0xffd9dce1, 0xffb4b8bf, 0, 0xffc3c7cd, 0,
                     0xffd2d5db, 0xff50535c, 0xffd2d5db, 0xff33363d);
+            case N3DS -> new Theme(0xff35404f, 0xff171c25, 0, 0xff10141b, 0,
+                    0xff454f5e, 0xffc6cdd8, 0xff454f5e, 0xfff0f3f8);
             case GENESIS -> new Theme(0xff2a2a2e, 0xff101012, 0, 0xff1b1b1f, 0xffc4262e,
                     0xff3a3a40, 0xffd0d0d6, 0xff3a3a40, 0xfff0f0f4);
         };
@@ -121,6 +123,7 @@ enum BuiltInSkin {
             case GBC -> 0xff9c2f6b;
             case GBA -> this == CLASSIC ? 0xffbfc0ce : 0xff5b4bb5;
             case DS -> this == CLASSIC ? 0xffd2d5db : 0xff4a4658;
+            case N3DS -> this == CLASSIC ? 0xff5b6677 : 0xff4a4658;
             case GENESIS -> 0xff4a4658;
         };
     }

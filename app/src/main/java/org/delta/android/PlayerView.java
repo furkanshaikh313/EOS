@@ -71,6 +71,9 @@ final class PlayerView extends View {
     private final RectF dock = new RectF();
     private java.util.function.Consumer<RectF> dockPlacement;
 
+    /** Told where the picture belongs when something else draws it; null when this view does. */
+    private java.util.function.Consumer<RectF> picturePlacement;
+
     /** Where the pause button and the panel's collapse tab belong (their centres). */
     interface MenuPlacement {
         void place(float x, float y, boolean skinHasMenu, float tabX, float tabY, boolean tab);
@@ -82,6 +85,19 @@ final class PlayerView extends View {
     void screenPlacement(ScreenPlacement placement) { screenPlacement = placement; }
 
     void menuPlacement(MenuPlacement placement) { menuPlacement = placement; }
+
+    /** For the 3DS core, which draws its own picture: called with the place for it after each layout. */
+    void picturePlacement(java.util.function.Consumer<RectF> placement) {
+        picturePlacement = placement;
+        relayout();
+    }
+
+    /** The shape of a picture that something else draws. */
+    void pictureShape(float ratio) {
+        if (ratio == aspect || !(ratio > 0)) return;
+        synchronized (frameLock) { aspect = ratio; }
+        relayout();
+    }
 
     /** Where the docked companion goes, empty when there is no room for it; called after each layout. */
     void dockPlacement(java.util.function.Consumer<RectF> placement) { dockPlacement = placement; }
@@ -243,7 +259,7 @@ final class PlayerView extends View {
             picture.set(skinRect(skin.screens().get(skin.screens().size() - 1).target()));
             return;
         }
-        if (frame == null || display.width() <= 0 || display.height() <= 0) {
+        if (frame == null && picturePlacement == null || display.width() <= 0 || display.height() <= 0) {
             picture.setEmpty();
             return;
         }
@@ -482,6 +498,7 @@ final class PlayerView extends View {
         }
         placeMenu();
         if (dockPlacement != null) dockPlacement.accept(new RectF(dock));
+        if (picturePlacement != null) picturePlacement.accept(new RectF(picture));
         invalidate();
     }
 
@@ -587,10 +604,16 @@ final class PlayerView extends View {
                 layoutTouchPanel(w, h, shape);
                 return;
             }
-            placeControls(panelSide / 2, w - panelSide / 2, h * 0.14f, panelSide, h * 0.82f, true);
+            if (console == Console.N3DS) placeSideways(panelSide, w, h);
+            else placeControls(panelSide / 2, w - panelSide / 2, h * 0.14f, panelSide, h * 0.82f, true);
         } else {
             float area = Math.min(h * (console == Console.DS && !topOnly ? .31f : .41f), w * .65f);
-            if (docked && !collapsed) {
+            if (console == Console.N3DS) {
+                // Two sticks' worth of controls need more height, so they get what the picture leaves.
+                area = Math.min(w * .95f, Math.max(h * .36f, Math.min(h * .46f, h - w / shape)));
+                if (collapsed) area = Math.min(area, Math.max(h * .34f, h - w / shape));
+                display.bottom = h - area;
+            } else if (docked && !collapsed) {
                 // The picture keeps the top and the companion takes what is left above the buttons. On DS it
                 // stands in for the bottom screen, as three pieces stacked would leave none of them enough room.
                 if (console == Console.DS && !topOnly) shape *= 2;
@@ -606,7 +629,8 @@ final class PlayerView extends View {
             } else display.bottom = h - area - margin;
             panelTop = h - area;
             boolean rows = !dock.isEmpty() || !collapsed && (console == Console.DS || console == Console.GBA);
-            if (!rows) placeControls(w * .23f, w * .77f, h - area, w * .42f, area, false);
+            if (console == Console.N3DS) placeUpright(w, h - area, area);
+            else if (!rows) placeControls(w * .23f, w * .77f, h - area, w * .42f, area, false);
             else placeRows(w * .23f, w * .77f, h - area, area);
         }
     }
@@ -770,6 +794,59 @@ final class PlayerView extends View {
         screensY = three ? center + 42 * dp : -getHeight(); // Out of sight while the companion has that place.
         add(SELECT, "Select", middle - 44 * dp, last, 76 * dp, row, false);
         add(START, "Start", middle + 44 * dp, last, 76 * dp, row, false);
+    }
+
+    /** 3DS held upright: shoulders beside Pause, the circle pad over the D-pad, and the round buttons opposite. */
+    private void placeUpright(float w, float top, float height) {
+        float dp = Ui.dp(getContext(), 100) / 100f, edge = (retro() ? 18 : 12) * dp, gap = 8 * dp;
+        float first = top + (retro() ? 32 : 28) * dp, row = 34 * dp, bottom = top + height - (retro() ? 20 : 12) * dp;
+        float key = Math.min(64 * dp, (w / 2 - 75 * dp - edge - gap) / 2); // Clear of Pause and the tab.
+        placeShoulders(edge + key / 2, w - edge - key / 2, key + gap, first, key, row);
+        float from = first + row / 2 + 12 * dp, room = bottom - from, middle = w * .24f, right = w - w * .24f;
+        float well = 9 * dp, sticks = room - gap - well * 2; // The D-pad sits in a well that is wider than it.
+        float stick = Math.min(w * .30f, sticks * .53f), pad = Math.min(w * .27f, sticks * .47f);
+        add(ANALOG, "", middle, from + stick / 2, stick, stick, true);
+        add(DIRECTION, "", middle, bottom - well - pad / 2, pad, pad, false);
+        float size = Math.min(54 * dp, (room - row - gap * 2) / 2.6f);
+        float center = from + (room - row - gap) / 2;
+        placeFaces(right, center, size);
+        add(SELECT, "Select", right - 39 * dp, bottom - row / 2, 70 * dp, row, false);
+        add(START, "Start", right + 39 * dp, bottom - row / 2, 70 * dp, row, false);
+        float begin = middle + stick / 2, end = right - size * 1.24f - well, wide = Math.min(56 * dp, end - begin - gap * 2);
+        if (fastRequested != null) add(FAST, "FF", (begin + end) / 2, center, wide, 32 * dp, false);
+    }
+
+    /** 3DS held sideways, in the two side panels, below Pause and the tab. */
+    private void placeSideways(float side, float w, float h) {
+        float dp = Ui.dp(getContext(), 100) / 100f, left = side / 2, right = w - side / 2, gap = 8 * dp;
+        float row = Math.min(34 * dp, h * .09f), key = Math.min(72 * dp, (side - gap * 3) / 2);
+        float first = Math.max(h * .14f, (retro() ? 62 : 52) * dp) + row / 2, last = h - (retro() ? 20 : 12) * dp - row / 2;
+        placeShoulders(left - (key + gap) / 2, right + (key + gap) / 2, key + gap, first, key, row);
+        float from = first + row / 2 + gap, to = last - row / 2 - gap, room = to - from;
+        float well = 9 * dp, sticks = room - gap - well * 2;
+        float stick = Math.min(side * .55f, sticks * .53f), pad = Math.min(side * .52f, sticks * .47f);
+        add(ANALOG, "", left, from + stick / 2, stick, stick, true);
+        add(DIRECTION, "", left, to - well - pad / 2, pad, pad, false);
+        placeFaces(right, (from + to) / 2, Math.min(56 * dp, Math.min(side / 2.6f, room / 2.6f)));
+        add(SELECT, "Select", left, last, 76 * dp, row, false);
+        if (fastRequested != null) add(FAST, "FF", right - (key + gap) / 2, last, Math.min(key, 60 * dp), row, false);
+        add(START, "Start", fastRequested == null ? right : right + (key + gap) / 2, last, Math.min(key, 70 * dp), row, false);
+    }
+
+    /** L and ZL from the left edge inward, R and ZR from the right. */
+    private void placeShoulders(float left, float right, float step, float y, float width, float height) {
+        add(L, "L", left, y, width, height, false);
+        add(L2, "ZL", left + step, y, width, height, false);
+        add(R2, "ZR", right - step, y, width, height, false);
+        add(R, "R", right, y, width, height, false);
+    }
+
+    private void placeFaces(float x, float y, float size) {
+        float face = size * .92f, spread = size * .78f;
+        add(Y, "Y", x - spread, y, face, face, true);
+        add(A, "A", x + spread, y, face, face, true);
+        add(X, "X", x, y - spread, face, face, true);
+        add(B, "B", x, y + spread, face, face, true);
     }
 
     private void add(int id, String label, float x, float y, float width, float height, boolean round) {
@@ -972,7 +1049,7 @@ final class PlayerView extends View {
 
     /** Raised bars down the middle of the Retro panel, and the name where no shoulder button sits. */
     private void drawRidges(Canvas canvas, float w, float top, float h) {
-        if (console == Console.DS || console == Console.N64 || !dock.isEmpty()) return; // Their buttons need the middle.
+        if (console == Console.DS || console == Console.N64 || console == Console.N3DS || !dock.isEmpty()) return; // Their buttons need the middle.
         float first = top + Ui.dp(getContext(), 54), last = h, gap = Ui.dp(getContext(), 7);
         float left = 0, right = w;
         for (Control control : controls) {
@@ -1260,7 +1337,7 @@ final class PlayerView extends View {
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
             float x = event.getX(index), y = event.getY(index);
             Control control = hit(x, y);
-            boolean screen = control == null && console == Console.DS && (touchArea.contains(x, y)
+            boolean screen = control == null && (console == Console.DS || console == Console.N3DS) && (touchArea.contains(x, y)
                     || !upperOnly() && picture.contains(x, y) && y >= picture.centerY());
             fingers.put(id, new Finger(control, x, y, screen));
             if (control != null && haptics) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);

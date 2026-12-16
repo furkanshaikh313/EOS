@@ -38,3 +38,8 @@ foreach ($architecture in $Abi) {
         }
     }
 }
+
+# 3DS games use Azahar's own release, which exists only for arm64-v8a. The app does not build without it.
+if (!(Test-Path -LiteralPath (Join-Path $root 'modules/threeds-core/src/main/jniLibs/arm64-v8a/libazahar_libretro.so'))) {
+    & (Join-Path $root 'modules/threeds-core/fetch-core.ps1')
+}
