@@ -9,6 +9,7 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Bitmap;
+import android.graphics.RectF;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -30,6 +31,7 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupWindow;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -46,7 +48,9 @@ import java.util.concurrent.Executors;
 public final class PlayerActivity extends Activity implements EmulatorSession.Client, InputManager.InputDeviceListener,
         SensorEventListener {
     private static final int CREATE_SCREENSHOT = 10;
-    private static final float[] SPEEDS = {1.5f, 2, 3, 4, 8};
+    private static final float[] SPEEDS = {1.5f, 2, 3, 4, 5, 6, 7, 8, 9};
+    /** Offered when FF is held down. */
+    private static final float[] QUICK_SPEEDS = {3, 5, 6, 7, 8, 9};
     static final int QUICK_SAVE = 16, QUICK_LOAD = 17, FAST_FORWARD = 18, PAUSE = 19;
     private static final ExecutorService SKIN_LOADER = Executors.newSingleThreadExecutor();
     private static final ExecutorService CHEAT_LOOKUP = Executors.newSingleThreadExecutor();
@@ -67,6 +71,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     private CheatList cheats;
     private SkinStore skins;
     private float speed = 3;
+    private PopupWindow speedPicker;
     private InputManager inputManager;
     private SensorManager motionSensors;
     private Dialog dialog;
@@ -151,6 +156,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     @Override protected void onDestroy() {
         if (companion != null) companion.removeCallbacks(poll);
         if (dialog != null) dialog.dismiss();
+        closeSpeedPicker();
         if (pendingScreenshot != null) pendingScreenshot.recycle();
         if (session != null) session.close();
         if (inputManager != null) inputManager.unregisterInputDeviceListener(this);
@@ -323,6 +329,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         screen.videoSurface(video);
         if (info != null) screen.teamButton(this::teamButton);
         screen.fastButton(this::fastButton);
+        screen.fastHeld(this::pickSpeed);
         stage.addView(video, new FrameLayout.LayoutParams(-1, -1));
         stage.addView(screen, new FrameLayout.LayoutParams(-1, -1));
         if (info != null) dockCompanion(stage);
@@ -573,7 +580,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         String[] choices = {"Save state", "Load state", "Undo last load", "Cheats",
                 fast ? "Disable fast forward" : "Fast forward " + speedName(speed), "Fast-forward speed", "Hold buttons",
                 showControls ? "Hide touch controls" : "Show touch controls", "Controller skin", "Map controller / keyboard",
-                "Restart game", "Save screenshot", "Back to library"};
+                "Restart game", "Save screenshot", "Share logs", "Back to library"};
         // "Game info" appears after Cheats only for games EOS can read; the cases below keep their numbers.
         final int infoAt = 4;
         if (info != null) {
@@ -625,7 +632,11 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
                                     resumeGame();
                                 }));
                         case 11 -> screenshot();
-                        case 12 -> exitGame();
+                        case 12 -> {
+                            Logs.share(this);
+                            showPauseItems(); // Still there when the player comes back.
+                        }
+                        case 13 -> exitGame();
                     }
                 })));
     }
@@ -636,6 +647,56 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         fast = !fast;
         session.fast(fast);
         screen.fast(fast);
+    }
+
+    /** Holding FF: the speeds in a small box beside the key, while the game goes on. */
+    private void pickSpeed(RectF key) {
+        if (!ready || inMenu || session == null) return;
+        closeSpeedPicker();
+        int gap = Ui.dp(this, 6), width = Ui.dp(this, 64), height = Ui.dp(this, 48);
+        LinearLayout box = Ui.column(this);
+        box.setPadding(gap, gap, gap, gap);
+        box.setBackground(Ui.rounded(this, 0xff0f0e15, 16));
+        LinearLayout row = null;
+        for (int i = 0; i < QUICK_SPEEDS.length; ++i) {
+            if (i % 3 == 0) box.addView(row = new LinearLayout(this));
+            float each = QUICK_SPEEDS[i];
+            Button choice = Ui.button(this, speedName(each), each == speed);
+            choice.setPadding(0, 0, 0, 0);
+            choice.setOnClickListener(v -> {
+                closeSpeedPicker();
+                useSpeed(each);
+            });
+            LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(width, height);
+            place.setMargins(gap / 2, gap / 2, gap / 2, gap / 2);
+            row.addView(choice, place);
+        }
+        box.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int boxWidth = box.getMeasuredWidth(), boxHeight = box.getMeasuredHeight();
+        int[] origin = new int[2];
+        screen.getLocationInWindow(origin);
+        int x = Math.round(Math.max(gap, Math.min(key.centerX() - boxWidth / 2f, screen.getWidth() - boxWidth - gap)));
+        int y = Math.round(key.top) - boxHeight - gap;
+        if (y < gap) y = Math.round(Math.min(key.bottom + gap, screen.getHeight() - boxHeight - gap));
+        // It takes no focus, as losing focus lets go of every button.
+        speedPicker = new PopupWindow(box, boxWidth, boxHeight, false);
+        speedPicker.setOutsideTouchable(true);
+        speedPicker.showAtLocation(screen, Gravity.NO_GRAVITY, origin[0] + x, origin[1] + y);
+    }
+
+    private void closeSpeedPicker() {
+        if (speedPicker != null) speedPicker.dismiss();
+        speedPicker = null;
+    }
+
+    /** Remembers the speed for this console and turns fast forward on. */
+    private void useSpeed(float chosen) {
+        speed = chosen;
+        playback.edit().putFloat("speed-" + game.console().name(), speed).apply();
+        session.speed(speed);
+        fast = true;
+        session.fast(true);
+        screen.fast(true);
     }
 
     /** The "EOS" button on the controller: pauses and shows the team, then Resume goes straight back. */
@@ -665,27 +726,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         session.team(info, java.util.EnumSet.of(GameInfo.Part.DEX), team -> {
             if (!inMenu) return;
             Runnable close = fromButton ? this::resumeGame : this::showPauseItems;
-            Dialog next = new Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen);
-            CompanionView view = new CompanionView(this, info, gameSettings, () -> {
-                next.dismiss();
-                close.run();
-            });
-            view.onNeed(parts -> session.team(info, parts, view::update));
-            view.update(team);
-            int base = Ui.dp(this, 8);
-            // Clear of the status and navigation bars, which the full-screen window may draw over.
-            view.setOnApplyWindowInsetsListener((v, insets) -> {
-                int top = 0, bottom = 0;
-                if (Build.VERSION.SDK_INT >= 30) {
-                    android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
-                    top = bars.top;
-                    bottom = bars.bottom;
-                }
-                v.setPadding(base, base + top, base, base + bottom);
-                return insets;
-            });
-            next.setContentView(view);
-            next.setOnCancelListener(d -> close.run());
+            Dialog next = CompanionView.window(this, info, gameSettings, team, (parts, done) -> session.team(info, parts, done), close);
             dialog = next;
             next.setOnDismissListener(d -> {
                 if (dialog == next) dialog = null;
@@ -794,12 +835,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         show(new AlertDialog.Builder(this).setTitle("Fast-forward speed for " + game.console().label)
                 .setOnCancelListener(d -> resumeGame()).setNegativeButton("Back", (d, w) -> showPauseItems())
                 .setSingleChoiceItems(names, current, (d, which) -> {
-                    speed = SPEEDS[which];
-                    playback.edit().putFloat("speed-" + game.console().name(), speed).apply();
-                    session.speed(speed);
-                    fast = true;
-                    session.fast(true);
-                    screen.fast(true);
+                    useSpeed(SPEEDS[which]);
                     d.dismiss();
                     resumeGame();
                 }));
@@ -995,6 +1031,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
 
     private void clearInput() {
         if (screen == null) return;
+        closeSpeedPicker();
         screen.clearTouches();
         physicalButtons = dpad = x = y = cx = cy = 0;
         controllerId = -1;

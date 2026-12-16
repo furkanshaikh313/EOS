@@ -13,8 +13,22 @@ android {
         targetSdk 36
         versionCode 6
         versionName '1.5'
+        manifestPlaceholders = [appLabel: '@string/app_name']
         ndk {
             abiFilters 'arm64-v8a', 'x86_64'
+        }
+    }
+
+    // A build to try on a phone beside the real app, with games and saves of its own:
+    // gradlew assembleRelease -PtestBuild. Never publish it; it is signed with this computer's debug key.
+    if (project.hasProperty('testBuild')) {
+        defaultConfig {
+            applicationIdSuffix '.test'
+            versionNameSuffix '-test'
+            manifestPlaceholders = [appLabel: 'EOS Test']
+        }
+        buildTypes {
+            release { signingConfig signingConfigs.debug }
         }
     }
 

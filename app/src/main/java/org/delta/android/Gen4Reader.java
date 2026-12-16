@@ -801,6 +801,7 @@ final class Gen4Reader extends GameInfo {
             if (platinum) badgeArt = badges(cart.narc("graphic/trainer_case.narc"));
             // Diamond and Pearl's town map archive has the same 30 files as Platinum's; each is checked.
             if (layout == HEARTGOLD_SOULSILVER) {
+                badgeArt = cardBadges(cart.narc("a/0/4/9"));
                 byte[][] matrices = cart.narc("a/0/4/1");
                 JohtoMap.Place[] found = JohtoMap.places(arm9, matrices, places == null ? 256 : places.length);
                 if (found != null) {
@@ -925,42 +926,33 @@ final class Gen4Reader extends GameInfo {
     /**
      * Platinum's eight badges as its badge case draws them: one 64x64 sprite each in the case's sprite
      * tiles (file 33 of the trainer case archive), each in its own badge palette (files 16 to 23). Not
-     * all sit at the same place in their sprite, so each is cut to its own size and centred in the
-     * largest. Layout from pret's pokeplatinum (res/graphics/trainer_case).
+     * all sit at the same place in their sprite, so each is centred. Layout from pret's pokeplatinum (res/graphics/trainer_case).
      */
     private static List<Icon> badges(byte[][] files) {
         if (files == null || files.length != 66) return null;
         int pixels = DsImage.pixels(files[33], 8 * 64 * 32);
         if (pixels < 0) return null;
-        int[][] art = new int[8][], bounds = new int[8][];
-        int width = 0, height = 0;
+        int[][] art = new int[8][];
         for (int b = 0; b < 8; ++b) {
             int[] colours = DsImage.palette(files[16 + b], 0);
             if (colours == null) return null;
             art[b] = DsImage.sprite(files[33], pixels, 64 * b, 8, 8, colours);
-            int left = 64, top = 64, right = 0, bottom = 0;
-            for (int i = 0; i < art[b].length; ++i) {
-                if (art[b][i] == 0) continue;
-                left = Math.min(left, i % 64);
-                right = Math.max(right, i % 64 + 1);
-                top = Math.min(top, i / 64);
-                bottom = Math.max(bottom, i / 64 + 1);
-            }
-            if (right <= left || bottom <= top) return null;
-            bounds[b] = new int[] {left, top, right - left, bottom - top};
-            width = Math.max(width, right - left);
-            height = Math.max(height, bottom - top);
         }
-        List<Icon> out = new ArrayList<>();
-        for (int b = 0; b < 8; ++b) {
-            int[] cut = new int[width * height], box = bounds[b];
-            int x = (width - box[2]) / 2, y = (height - box[3]) / 2;
-            for (int row = 0; row < box[3]; ++row) {
-                System.arraycopy(art[b], (box[1] + row) * 64 + box[0], cut, (y + row) * width + x, box[2]);
-            }
-            out.add(new Icon(width, height, List.of(cut)));
-        }
-        return out;
+        return DsImage.centred(art, 64);
+    }
+
+    /**
+     * HeartGold and SoulSilver's sixteen badges from the trainer card archive: the sprites (cells 58,
+     * tiles 46) hold 14 steps of each badge turning, the front first, Johto's in the first colours of
+     * palette file 30 (silver) and Kanto's in the second (gold). Found on the cartridge.
+     */
+    private static List<Icon> cardBadges(byte[][] files) {
+        if (files == null || files.length != 78) return null;
+        int[] colours = DsImage.colours(files[30], 256);
+        if (colours == null) return null;
+        int[][] art = new int[16][];
+        for (int b = 0; b < art.length; ++b) art[b] = DsImage.cell(files[58], files[46], colours, 14 * b, 64);
+        return DsImage.centred(art, 64);
     }
 
     /**

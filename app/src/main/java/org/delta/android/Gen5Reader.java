@@ -22,8 +22,8 @@ import java.util.Set;
  * classes (SAV5, SaveBlockAccessor5BW/B2W2, PK5, Zukan5, PlayerBag5*; MIT); the party addresses from
  * public DeSmuME scripts (EverOddish's PokeStreamer-Tools). That the save sits in RAM in this order, and
  * how the battle engine keeps its own copy of each member, was described by SoulSync's live reader
- * (hildlabs/SoulSync); no code is taken from either. Names, types, base PP, places and party icons
- * come from the player's own cartridge.
+ * (hildlabs/SoulSync); no code is taken from either. Names, types, base PP, places, party icons,
+ * badges and the region map come from the player's own cartridge.
  */
 final class Gen5Reader extends GameInfo {
     private static final long RAM = 0x02000000L;
@@ -63,6 +63,8 @@ final class Gen5Reader extends GameInfo {
     private String[] species, moves, items, places;
     /** Per map: the number of its place name, from the map header table. */
     private int[] mapNames;
+    private UnovaMap regionMap;
+    private List<Icon> badgeArt;
     private byte[][] personal;
     private byte[] basePp;
     private byte[] iconPalettes, paletteIndex;
@@ -271,7 +273,7 @@ final class Gen5Reader extends GameInfo {
         String gender = egg || (sex & 4) != 0 ? null : (sex & 2) != 0 ? "♀" : "♂";
         List<String> types = egg || base == null ? List.of() : types(TYPES5, base[6] & 0xFF, base[7] & 0xFF);
         return new Member(nickname.isEmpty() ? kindName : nickname, kindName, level, hp, maxHp, egg,
-                status(statusBits), known, gender, types, egg ? null : icon(kind));
+                status(statusBits), known, gender, types, egg ? null : icon(kind, (sex & 2) != 0));
     }
 
     /** Base data for a species in a form: other forms are kept after the last species, from a given index. */
@@ -287,7 +289,7 @@ final class Gen5Reader extends GameInfo {
     }
 
     /** The level a record of [growth] rate has at [exp] experience. */
-    private static int levelFor(int growth, long exp) {
+    static int levelFor(int growth, long exp) {
         int level = 1;
         while (level < 100 && experience(growth, level + 1) <= exp) ++level;
         return level;
@@ -325,12 +327,16 @@ final class Gen5Reader extends GameInfo {
         long cash = money == null ? -1 : u32(money, 0);
         int badges = money == null ? -1 : Integer.bitCount(money[4] & 0xFF);
         if (cash > 9999999) cash = -1;
-        return new Trainer(name.isEmpty() ? null : name, location(memory, data), cash, badges, 8,
+        int map = map(memory, data);
+        Trainer found = new Trainer(name.isEmpty() ? null : name, map < 0 ? null : name(places, mapNames[map], null), cash, badges, 8,
                 minutes < 60 ? time(hours, minutes) : null);
+        if (badgeArt != null) found = found.withBadges(badgeArt);
+        return regionMap == null ? found : found.with(regionMap.draw(map));
     }
 
-    private String location(Memory memory, byte[] trainer) {
-        if (mapNames == null || places == null) return null;
+    /** The number of the map the player is on, or -1. */
+    private int map(Memory memory, byte[] trainer) {
+        if (mapNames == null || places == null) return -1;
         long map = -1;
         if (place >= 0 && !isPlace(memory.read(place, 0x40), 0, trainer)) place = -1;
         if (place < 0 && System.nanoTime() - lastPlaceScan > 10_000_000_000L) {
@@ -352,8 +358,7 @@ final class Gen5Reader extends GameInfo {
             byte[] position = memory.read(party + POSITION, 8);
             if (position != null) map = u16(position, 4);
         }
-        if (map < 0 || map >= mapNames.length) return null;
-        return name(places, mapNames[(int) map], null);
+        return map < 0 || map >= mapNames.length ? -1 : (int) map;
     }
 
     /**
@@ -436,10 +441,10 @@ final class Gen5Reader extends GameInfo {
             List<Member> members = new ArrayList<>();
             for (int slot = 0; slot < BOX_SIZE; ++slot) {
                 int off = slot * STORED;
-                if (empty(raw, off)) continue;
+                // An empty slot is all zeros, or zeros encrypted like any record: no number and no checksum.
+                if (u32(raw, off) == 0 && u16(raw, off + 6) == 0) continue;
                 Mon mon = Mon.decode(raw, off, false);
                 if (mon == null) {
-                    // An empty slot decrypts to nothing at all; anything else that fails is not a record.
                     if (!checksumOk(raw, off) && ++bad > 3) return null;
                     continue;
                 }
@@ -449,11 +454,6 @@ final class Gen5Reader extends GameInfo {
             out.add(new Box(name.isEmpty() ? "Box " + (box + 1) : name, members));
         }
         return out;
-    }
-
-    private static boolean empty(byte[] raw, int off) {
-        for (int i = 0; i < STORED; ++i) if (raw[off + i] != 0) return false;
-        return true;
     }
 
     // --- the battle ---
@@ -625,8 +625,9 @@ final class Gen5Reader extends GameInfo {
      * byte 0 its team format (bit 0 moves, bit 1 held items), byte 1 its class, byte 3 how many; then per
      * member 8 bytes (strength, gender and ability, level, species, form), the item if any, the moves if
      * any. Names from the trainer name messages (190, or 382 in the sequels), by trainer number. Checked:
-     * every boss has 1 to 6 members of real species and levels, and the gym leaders mostly share a class,
-     * as do the Elite Four.
+     * every boss has 1 to 6 members of real species and levels, each gym's strongest member is stronger
+     * than the last gym's, and the Elite Four are equally strong. (Their classes don't help: nearly every
+     * leader has one of their own.)
      */
     private synchronized void loadGuide() {
         if (guideLoaded) return;
@@ -641,33 +642,29 @@ final class Gen5Reader extends GameInfo {
             String[] names = text == null ? null : messages(text, sequel ? 382 : 190, 300);
             if (data == null || teams == null || data.length != teams.length || data.length < 0x250) return;
             Map<Integer, Boss> found = new HashMap<>();
-            Map<Integer, Integer> classes = new HashMap<>();
             for (Plan plan : plans()) {
                 for (int id : plan.ids) {
                     Boss boss = trainer(data[id], teams[id], name(names, id, null));
                     if (boss == null) return;
                     found.put(id, boss);
-                    classes.put(id, data[id][1] & 0xFF);
                 }
             }
-            if (!sameClass(classes, plans(), "Gym", 6) || !sameClass(classes, plans(), "Elite Four", 4)) return;
+            int last = 0, elite = 0;
+            for (Plan plan : plans()) {
+                int top = 0;
+                for (Member member : found.get(plan.ids[0]).team()) top = Math.max(top, member.level());
+                if (plan.title.startsWith("Gym")) {
+                    if (top <= last) return;
+                    last = top;
+                } else if (plan.title.equals("Elite Four")) {
+                    if (top <= last || elite != 0 && top != elite) return;
+                    elite = top;
+                }
+            }
             bossTeams.putAll(found);
         } catch (IOException | RuntimeException error) {
             Logs.w("Could not read the game's trainers", error);
         }
-    }
-
-    /** Whether at least [least] of the bosses whose title starts with [title] share one class. */
-    private static boolean sameClass(Map<Integer, Integer> classes, List<Plan> plans, String title, int least) {
-        Map<Integer, Integer> counts = new HashMap<>();
-        for (Plan plan : plans) {
-            if (!plan.title.startsWith(title)) continue;
-            int id = plan.ids[plan.ids.length > 1 ? 1 : 0];
-            counts.merge(classes.get(id), 1, Integer::sum);
-        }
-        int most = 0;
-        for (int count : counts.values()) most = Math.max(most, count);
-        return most >= least;
     }
 
     private Boss trainer(byte[] data, byte[] team, String name) {
@@ -826,13 +823,28 @@ final class Gen5Reader extends GameInfo {
                 int[] names = new int[table.length / 48];
                 for (int i = 0; i < names.length; ++i) names[i] = table[48 * i + 26] & 0xFF;
                 mapNames = names;
+                regionMap = UnovaMap.from(cart.narc(sequel ? "a/0/8/4" : "a/0/8/5"), cart.narc(sequel ? "a/0/8/5" : "a/0/8/6"), table, places);
             }
+            badgeArt = sequel ? badges(cart.narc("a/0/3/9"), 68, 52, 31, 4) : badges(cart.narc("a/0/4/0"), 53, 45, 27, 2);
             loadIcons(cart);
         } catch (IOException | RuntimeException error) {
             Logs.w("Could not read the game's files", error);
         } catch (OutOfMemoryError error) {
             Logs.w("Not enough memory to read the game's files");
         }
+    }
+
+    /**
+     * The eight badges from the trainer card archive, which has [count] files: the first eight cells of
+     * file [cells], with the tiles of file [tiles] and the colours of file [palette]. Found on the cartridges.
+     */
+    private static List<Icon> badges(byte[][] files, int count, int cells, int tiles, int palette) {
+        if (files == null || files.length != count) return null;
+        int[] colours = DsImage.colours(files[palette], 256);
+        if (colours == null) return null;
+        int[][] art = new int[8][];
+        for (int b = 0; b < art.length; ++b) art[b] = DsImage.cell(files[cells], files[tiles], colours, b, 64);
+        return DsImage.centred(art, 64);
     }
 
     /** The messages in file [index], when there are at least [least]; null otherwise. */
@@ -859,62 +871,75 @@ final class Gen5Reader extends GameInfo {
     }
 
     /**
-     * Party icons: the archive's palette file and its 32x64 images (two frames), one per species in
-     * order. Which of the palettes a species uses is a byte table in the ARM9 program (which these games
-     * keep compressed), found by the first 20 species' values, the same as in the fourth generation.
-     * Some species also have a female image; when every species comes in a pair, the first is used.
+     * Party icons: the archive's palette file and its 32x64 images (two frames). From the first image on,
+     * each species has two files, the usual icon and a female one, which is empty for nearly all. Which
+     * of the palettes a species uses is a byte table in the ARM9 program (which these games keep
+     * compressed), found by the first 20 species' values, the same as in the fourth generation.
      */
     private void loadIcons(Cartridge cart) throws IOException {
         byte[][] files = cart.narc("a/0/0/7");
         if (files == null) return;
         byte[] palette = null;
-        List<byte[]> images = new ArrayList<>();
-        for (byte[] f : files) {
-            byte[] plain = Lz.unpack(f);
+        int start = -1;
+        byte[][] images = new byte[files.length][];
+        for (int i = 0; i < files.length; ++i) {
+            byte[] plain = Lz.unpack(files[i]);
             if (plain == null || plain.length < 16) continue;
             String magic = ascii(plain, 0, 4);
             if (magic.equals("RLCN") && palette == null) palette = plain;
-            else if (magic.equals("RGCN")) images.add(plain);
+            else if (magic.equals("RGCN")) {
+                if (start < 0) start = i;
+                images[i] = plain;
+            }
         }
-        if (palette == null || images.size() < LAST_SPECIES + 1) return;
+        if (palette == null || start < 0) return;
+        int step = files.length - start >= 2 * (LAST_SPECIES + 1) ? 2 : 1;
+        if (files.length - start < step * (LAST_SPECIES + 1)) return;
         int data = 16 + 8 + (int) u32(palette, 16 + 20), size = (int) u32(palette, 16 + 16);
         int count = Math.min(size, palette.length - data) / 32;
         if (data < 0 || count < 3) return;
-        if (images.size() >= 2 * (LAST_SPECIES + 1)) {
-            // In pairs only if most species' two images are the same.
-            int same = 0;
-            for (int k = 1; k <= 493; ++k) if (java.util.Arrays.equals(images.get(2 * k), images.get(2 * k + 1))) ++same;
-            if (same < 400) return;
-            List<byte[]> first = new ArrayList<>();
-            for (int k = 0; 2 * k < images.size(); ++k) first.add(images.get(2 * k));
-            images = first;
-        }
         byte[] arm9 = cart.bytes(u32(cart.header, 0x20), (int) u32(cart.header, 0x2C));
         byte[] table = paletteTable(arm9, count);
         if (table == null) {
             byte[] unpacked = Blz.unpack(arm9);
             if (unpacked != null) table = paletteTable(unpacked, count);
         }
-        if (table == null) return;
+        if (table == null) {
+            Logs.w("The party icons' colours were not found");
+            return;
+        }
+        byte[][] found = new byte[2 * (LAST_SPECIES + 1)][];
+        for (int k = 0; k <= LAST_SPECIES; ++k) {
+            found[2 * k] = images[start + step * k];
+            if (step == 2) found[2 * k + 1] = images[start + 2 * k + 1];
+        }
         iconPalettes = slice(palette, data, 32 * count);
         paletteCount = count;
         paletteIndex = table;
-        icons = images.subList(0, LAST_SPECIES + 1).toArray(new byte[0][]);
+        icons = found;
     }
 
-    /** The palette byte of species 0 to the last, found by species 1 to 20; every value a palette there is. */
+    /**
+     * The palette of species 0 to the last, found by species 1 to 20; every value a palette there is.
+     * These games keep two in each byte, the usual icon's in the low half and the female one's in the
+     * high half; one to a byte, as the fourth generation has it, is read too, and doubled.
+     */
     private static byte[] paletteTable(byte[] program, int palettes) {
-        int from = 1;
-        while (true) {
-            int at = indexOf(program, FIRST_PALETTES, from);
-            if (at < 0) return null;
-            from = at + 1;
-            if (at < 1 || at - 1 + LAST_SPECIES + 1 > program.length) continue;
-            byte[] table = slice(program, at - 1, LAST_SPECIES + 1);
-            boolean ok = true;
-            for (byte b : table) if ((b & 0xFF) >= palettes) { ok = false; break; }
-            if (ok) return table;
+        byte[] pairs = FIRST_PALETTES.clone();
+        for (int i = 0; i < pairs.length; ++i) pairs[i] |= (byte) (pairs[i] << 4);
+        for (byte[] key : List.of(pairs, FIRST_PALETTES)) {
+            for (int at = indexOf(program, key, 1); at >= 0; at = indexOf(program, key, at + 1)) {
+                if (at + LAST_SPECIES > program.length) break;
+                byte[] table = slice(program, at - 1, LAST_SPECIES + 1);
+                boolean ok = true;
+                for (int i = 0; i < table.length; ++i) {
+                    if (key != pairs && (table[i] & 0xFF) < 16) table[i] |= (byte) (table[i] << 4);
+                    if ((table[i] & 0xF) >= palettes || (table[i] >> 4 & 0xF) >= palettes) { ok = false; break; }
+                }
+                if (ok) return table;
+            }
         }
+        return null;
     }
 
     /** Palette numbers of species 1 to 20, the same in the GBA and DS games. */
@@ -930,11 +955,14 @@ final class Gen5Reader extends GameInfo {
     }
 
     /** Both 32x32 frames of a species' icon (an NCGR image of 32x64, 4 bits a pixel), colour 0 clear. */
-    private synchronized Icon icon(int kind) {
-        if (icons == null || kind < 0 || kind >= icons.length) return null;
-        return iconCache.computeIfAbsent(kind, k -> {
+    private Icon icon(int kind) { return icon(kind, false); }
+
+    /** The same, or the [female] one where a species has its own. */
+    private synchronized Icon icon(int kind, boolean female) {
+        if (icons == null || kind < 0 || kind > LAST_SPECIES) return null;
+        return iconCache.computeIfAbsent(2 * kind + (female && icons[2 * kind + 1] != null ? 1 : 0), k -> {
             byte[] image = icons[k];
-            if (image.length < 0x30) return null;
+            if (image == null || image.length < 0x30) return null;
             // The RAHC chunk at 16: height and width in tiles, bit depth (3 is 4 bits), whether the
             // pixels run in lines rather than tiles, and where they start, counted from 8 bytes in.
             int high = u16(image, 0x18), wide = u16(image, 0x1A);
@@ -942,7 +970,7 @@ final class Gen5Reader extends GameInfo {
             int pixels = 16 + 8 + (int) u32(image, 16 + 0x1C);
             if (u32(image, 0x1C) != 3 || pixels < 0 || pixels + 1024 > image.length) return null;
             if (high != 0xFFFF && (high * 8 < 64 || wide * 8 != 32)) return null;
-            int palette = 32 * Math.min(paletteCount - 1, paletteIndex[k] & 0xFF);
+            int palette = 32 * Math.min(paletteCount - 1, paletteIndex[k / 2] >> (k % 2 * 4) & 0xF);
             int[] colours = new int[16];
             for (int i = 1; i < 16; ++i) {
                 int c = u16(iconPalettes, palette + 2 * i);
@@ -1074,20 +1102,37 @@ final class Gen5Reader extends GameInfo {
                     chars[j] = u16(data, (int) at + 2 * j) ^ key;
                     key = (key >>> 3 | key << 13) & 0xFFFF;
                 }
-                // 0xF100 starts a packed entry, which names never are.
-                out[i] = chars[0] == 0xF100 ? "" : text(chars);
+                out[i] = text(chars[0] == 0xF100 ? unpack(chars) : chars);
             }
             return out;
         }
+
+        /** A packed entry, as trainers' names are: after 0xF100, characters of 9 bits, lowest bits first, to 0x1FF. */
+        private static int[] unpack(int[] words) {
+            int[] out = new int[(words.length - 1) * 16 / 9 + 1];
+            int bits = 0, have = 0, count = 0;
+            for (int i = 1; i < words.length; ++i) {
+                bits |= words[i] << have;
+                have += 16;
+                while (have >= 9) {
+                    int c = bits & 0x1FF;
+                    bits >>>= 9;
+                    have -= 9;
+                    if (c == 0x1FF) return java.util.Arrays.copyOf(out, count);
+                    out[count++] = c;
+                }
+            }
+            return java.util.Arrays.copyOf(out, count);
+        }
     }
 
-    /** Nintendo's LZ77 packing (0x10 and 0x11), which some archives use; other files are returned as they are. */
-    private static final class Lz {
+    /** Nintendo's LZ77 packing (0x10 and 0x11), which some DS and 3DS archives use; other files are returned as they are. */
+    static final class Lz {
         static byte[] unpack(byte[] in) {
             if (in.length < 4 || (in[0] != 0x10 && in[0] != 0x11)) return in;
             boolean extended = in[0] == 0x11;
             int size = (int) (u32(in, 0) >>> 8), src = 4, dst = 0;
-            if (size <= 0 || size > 1 << 20) return null;
+            if (size <= 0 || size > 1 << 22) return null;
             byte[] out = new byte[size];
             try {
                 while (dst < size) {
@@ -1127,12 +1172,12 @@ final class Gen5Reader extends GameInfo {
     }
 
     /**
-     * The backwards LZ packing of the ARM9 program. Its last 8 bytes give the packed length (low 24
+     * The backwards LZ packing of the ARM9 program, and of 3DS programs. Its last 8 bytes give the packed length (low 24
      * bits) with the footer's length (high 8), and how many bytes unpacking adds; the packed part is
      * read from its end, each flag byte's bits high first: 0 a byte as it is, 1 a 16-bit pair of a
      * length (top 4 bits, + 3) and a distance back up (low 12, + 3).
      */
-    private static final class Blz {
+    static final class Blz {
         static byte[] unpack(byte[] code) {
             int n = code.length;
             // Footers of 12 bytes that the length may include.

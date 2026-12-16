@@ -7,6 +7,8 @@
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <dlfcn.h>
+#include <sys/uio.h>
+#include <unistd.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -416,6 +418,35 @@ void run() {
     changed.notify_all();
 }
 
+/**
+ * The core does not offer the console's memory to its host, so this finds where it may be: its 256 MB are one
+ * block, far bigger than any other, so the few plain memory areas of at least that size are all there is to search.
+ */
+std::vector<std::pair<uintptr_t, uintptr_t>> bigAreas() {
+    std::vector<std::pair<uintptr_t, uintptr_t>> areas;
+    FILE* maps = fopen("/proc/self/maps", "r");
+    if (!maps) return areas;
+    char line[512];
+    while (fgets(line, sizeof line, maps)) {
+        unsigned long long from = 0, to = 0, inode = 1;
+        char access[5] = "";
+        if (sscanf(line, "%llx-%llx %4s %*x %*s %llu", &from, &to, access, &inode) != 4) continue;
+        const auto size = to - from;
+        if (inode || access[0] != 'r' || access[1] != 'w' || size < 0x10000000 || size > 0x30000000) continue;
+        if (strstr(line, "dalvik")) continue;
+        areas.emplace_back(from, to);
+    }
+    fclose(maps);
+    return areas;
+}
+
+/** Copies memory through the system, which fails where a plain read would crash if the core has let it go. */
+size_t peek(uintptr_t at, void* into, size_t size) {
+    iovec here{into, size}, there{reinterpret_cast<void*>(at), size};
+    const auto copied = process_vm_readv(getpid(), &here, 1, &there, 1, 0);
+    return copied < 0 ? 0 : static_cast<size_t>(copied);
+}
+
 std::string text(JNIEnv* env, jstring value) {
     const char* chars = env->GetStringUTFChars(value, nullptr);
     std::string result(chars ? chars : "");
@@ -466,6 +497,57 @@ NATIVE(jfloatArray, Stats)(JNIEnv* env, jclass) {
 NATIVE(jstring, Failure)(JNIEnv* env, jclass) {
     std::lock_guard<std::mutex> guard(lock);
     return failure.empty() ? nullptr : env->NewStringUTF(failure.c_str());
+}
+/** Every place, four bytes apart, where one of these byte strings is, as pairs of its number and the address. None may start with four zeros. */
+NATIVE(jlongArray, Find)(JNIEnv* env, jclass, jobjectArray wanted, jint most) {
+    std::vector<std::vector<uint8_t>> keys(static_cast<size_t>(env->GetArrayLength(wanted)));
+    std::vector<uint8_t> maybe(1 << 16);
+    const auto slot = [](uint32_t word) { return word * 0x9E3779B1u >> 16; };
+    size_t longest = 4;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        auto bytes = static_cast<jbyteArray>(env->GetObjectArrayElement(wanted, static_cast<jsize>(i)));
+        keys[i].resize(static_cast<size_t>(env->GetArrayLength(bytes)));
+        env->GetByteArrayRegion(bytes, 0, static_cast<jsize>(keys[i].size()), reinterpret_cast<jbyte*>(keys[i].data()));
+        env->DeleteLocalRef(bytes);
+        if (keys[i].size() < 4) continue;
+        uint32_t first;
+        memcpy(&first, keys[i].data(), 4);
+        maybe[slot(first)] = 1;
+        longest = std::max(longest, keys[i].size());
+    }
+    std::vector<jlong> found;
+    std::vector<int> counts(keys.size());
+    constexpr size_t step = 1 << 22;
+    std::vector<uint8_t> part(step + longest);
+    for (const auto& [from, to] : bigAreas()) {
+        for (auto at = from; at < to; at += step) {
+            const auto size = peek(at, part.data(), std::min(part.size(), static_cast<size_t>(to - at)));
+            const uint8_t* bytes = part.data();
+            const uint8_t* hits = maybe.data();
+            for (size_t i = 0, end = std::min(size & ~size_t{3}, step); i < end; i += 4) {
+                uint32_t word;
+                memcpy(&word, bytes + i, 4);
+                if (!word || !hits[slot(word)]) continue;
+                for (size_t k = 0; k < keys.size(); ++k) {
+                    const auto& key = keys[k];
+                    if (key.size() < 4 || i + key.size() > size || counts[k] >= most || memcmp(bytes + i, key.data(), key.size())) continue;
+                    ++counts[k];
+                    found.push_back(static_cast<jlong>(k));
+                    found.push_back(static_cast<jlong>(at + i));
+                }
+            }
+        }
+    }
+    auto result = env->NewLongArray(static_cast<jsize>(found.size()));
+    env->SetLongArrayRegion(result, 0, static_cast<jsize>(found.size()), found.data());
+    return result;
+}
+NATIVE(jbyteArray, Read)(JNIEnv* env, jclass, jlong at, jint size) {
+    std::vector<uint8_t> bytes(static_cast<size_t>(std::max(0, size)));
+    if (bytes.empty() || peek(static_cast<uintptr_t>(at), bytes.data(), bytes.size()) != bytes.size()) return nullptr;
+    auto result = env->NewByteArray(size);
+    env->SetByteArrayRegion(result, 0, size, reinterpret_cast<const jbyte*>(bytes.data()));
+    return result;
 }
 NATIVE(void, Close)(JNIEnv*, jclass) {
     {

@@ -115,6 +115,30 @@ The port built cleanly and ran games for all seven systems, but it looked basic 
 - EOS already opened zips, so its importer was extended for 3DS sizes instead of adding a second one: progress, a free-space check, and clear messages for locked, damaged and `.cia` files.
 - Backups did not include 3DS saves at first. The core keeps them in its own layout, outside the folders that `Backup` knew.
 
+### 26. Pick a speed by holding FF (16 Dec)
+- **Request:** fast forward does not feel fast; hold FF to choose 3×, 5×, 6×, 7×, 8× or 9×.
+- Holding FF opens a small box of speeds beside the key while the game goes on. A short press still switches fast forward on and off.
+- The log now says which speed was chosen and which was reached. On the virtual phone FireRed tops out near 5× and Platinum near 2×, whatever is chosen: there the DS core itself is the limit.
+
+### 27. Black, checked with a real game (16 Dec)
+
+A player's own Black showed what made-up data had hidden: no party icons, dots for badges, no map, and Boxes and Guide not opening at all. Each had a small cause, such as two colour numbers packed in one byte or empty box slots being stored encrypted. Black now has its icons (female ones too), badges and region map from the cartridge, and HeartGold has its sixteen badges.
+
+A player's own Black 2 then gave the sequels their region map and badges, which sit in other archives there. Its icons, names, gym leaders, league and map points were read on the PC with the app's own code; no Black 2 save or running game has been checked yet, and no White 2.
+
+### 28. The companion on 3DS (16 Dec)
+
+- The **EOS** button and **Game info** now work in X and Y, Omega Ruby and Alpha Sapphire, Sun and Moon, and Ultra Sun and Ultra Moon: team, dex, bag, boxes, money and play time. Upright it stands on the bottom screen, and **Game** brings that back. Sideways it opens over the paused game.
+- The core gives no access to the console's memory. EOS takes a piece of each part of the save file, finds it in memory once (under a second), and then reads it there. Until then it shows the last save and says so.
+- Checked with a real Ultra Sun: the team, icons of other forms, dex, bag, boxes and money. The order of the team and the place in the game were first found by comparing copies of memory.
+- X and Omega Ruby were read on the PC with the app's own code: every icon, every place name and the eight badges of each. Their live team order and place use public memory addresses and have not been tried in a running game. Sun and Moon have not been opened at all.
+- **Slow on the virtual phone:** the first search took most of a minute, because debug builds do not optimise native code. That file is now always optimised. The game itself runs at about 11% outdoors there, with or without the companion.
+- **Not checked yet:** whether the place follows the player indoors, the team's order after a swap, a battle, and the sideways window, in the app itself. Also every other 3DS game while it runs.
+- **The rest of the companion on 3DS:** the region map (Alola's islands each have their own picture), the guide, the battle tab and the Nuzlocke tracker. In a battle the companion gives the bottom screen back, as on DS. Alola has no gyms, so its guide goes by the four grand trials, each beaten once its crystal is in the bag, then the league.
+- Maps and guide were checked on the PC with X, Omega Ruby and Ultra Sun: every place falls where it should, and the teams are right. Battles were only checked with a made-up memory, laid out as PokeDaisy's notes describe X, Omega Ruby and Sun. Nobody has published Ultra Sun's, so EOS looks for the fighters itself and writes what it finds to the log.
+- Found on the way: live records keep their battle numbers further on than the save does, so the live team had never been accepted and the save's was shown instead. Conditions are a number in these games, not bits.
+- **Share logs** is now in the pause menus too, and `-PtestBuild` makes an app called EOS Test that installs beside the real one.
+
 ## Lessons
 
 - Test what the player experiences: measure the sound, look at the screen.

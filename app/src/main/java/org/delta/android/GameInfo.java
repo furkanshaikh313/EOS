@@ -7,7 +7,7 @@ import java.util.List;
 
 /**
  * Live details read from a running game's memory, for the monster-collecting series EOS recognises:
- * the team, on every system where those games keep one (Game Boy and Color, GBA, and DS). Other games
+ * the team, on every system where those games keep one (Game Boy and Color, GBA, DS, and 3DS). Other games
  * get nothing, and the pause menu stays as it was.
  *
  * Written for EOS from public facts: addresses from the pret decompilations' symbol files
@@ -150,6 +150,27 @@ abstract class GameInfo {
     /** The battle in progress, or null when not in one or not known for this game. */
     Battle battle(Memory memory) { return null; }
 
+    /** The team, the player, the battle and the [parts] asked for, each left null if it fails. */
+    final Team read(Memory memory, java.util.Set<Part> parts) {
+        Team read = team(memory);
+        Trainer trainer = part("player's details", () -> trainer(memory));
+        read = read.with(trainer).withBattle(part("battle", () -> battle(memory)));
+        if (parts.contains(Part.BAG)) read = read.withBag(part("bag", () -> bag(memory)));
+        if (parts.contains(Part.DEX)) read = read.withDex(part("dex", () -> dex(memory)));
+        if (parts.contains(Part.BOXES)) read = read.withBoxes(part("boxes", () -> boxes(memory)));
+        if (parts.contains(Part.GUIDE)) read = read.withGuide(part("guide", () -> guide(memory)));
+        return read;
+    }
+
+    private static <T> T part(String name, java.util.function.Supplier<T> reader) {
+        try {
+            return reader.get();
+        } catch (RuntimeException error) {
+            Logs.w("Could not read the " + name, error);
+            return null;
+        }
+    }
+
     /** The party icon for a national dex number, from the ROM, for dex lists. Null when not found. */
     Icon speciesIcon(int national) { return null; }
 
@@ -157,7 +178,7 @@ abstract class GameInfo {
         return hours + ":" + (minutes < 10 ? "0" : "") + minutes;
     }
 
-    /** The reader for this game, or null. Reads only the cartridge header. */
+    /** The reader for this game, or null. Reads only the cartridge header. For 3DS see {@link ThreeDsReader#detect}. */
     static GameInfo detect(Console console, File rom) {
         byte[] header = new byte[0x200];
         try (RandomAccessFile file = new RandomAccessFile(rom, "r")) {

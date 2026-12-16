@@ -3,6 +3,7 @@ package org.delta.android;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
@@ -31,7 +32,14 @@ import org.eos.threeds.ThreeDs;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 /**
  * Plays one 3DS game. The core draws its own picture and opens only once in a process, so this is apart from
@@ -51,7 +59,20 @@ public final class ThreeDsActivity extends Activity {
     private PlayerView screen;
     private TextView status;
     private Button menu, tab;
-    private AlertDialog dialog;
+    private Dialog dialog;
+    /** Live details EOS can read for this game; null for most games. */
+    private GameInfo info;
+    /** The companion over the bottom screen when the phone is upright; null in games EOS cannot read. */
+    private CompanionView companion;
+    private boolean docked, reading;
+    /** Whether the companion gave the bottom screen back for a battle, and whether one is on. */
+    private boolean steppedAside, inBattle;
+    /** Reads the game's memory, as going through all of it takes a moment. */
+    private final ExecutorService reader = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "EOS 3DS companion");
+        thread.setDaemon(true);
+        return thread;
+    });
     private boolean ready, inMenu, visible, fast, fastHeld, stopped, collapsed, tabAllowed, showControls = true;
     private int keys, dpad, x, y;
 
@@ -71,6 +92,8 @@ public final class ThreeDsActivity extends Activity {
         settings = getSharedPreferences("playback-3ds", MODE_PRIVATE);
         gameSettings = getSharedPreferences("game-" + game.id(), MODE_PRIVATE);
         skins = new SkinStore(this, game.console());
+        info = ThreeDsReader.detect(store.rom(game), store.threeDsDirectory());
+        if (info == null) Logs.i("3DS companion: not for this game");
         Logs.i("Opening a 3DS game" + (compatible() ? " with compatibility graphics" : ""));
         build();
         configure(getResources().getConfiguration());
@@ -97,9 +120,11 @@ public final class ThreeDsActivity extends Activity {
         screen = new PlayerView(this, game.console(), true, getIntent().getBooleanExtra("haptics", true),
                 this::sendInput, this::pauseMenu);
         screen.fastButton(() -> fast(!fast));
+        if (info != null) screen.teamButton(this::teamButton);
         screen.style(skin());
         stage.addView(video, new FrameLayout.LayoutParams(-1, -1));
         stage.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        if (info != null) dockCompanion(stage);
         status = Ui.text(this, "Launching 3DS…", 18, Ui.INK, true);
         status.setGravity(Gravity.CENTER);
         status.setPadding(Ui.dp(this, 24), 0, Ui.dp(this, 24), 0);
@@ -139,6 +164,118 @@ public final class ThreeDsActivity extends Activity {
         Ui.attach(this, area, 0, 0);
     }
 
+    // ---- The companion
+
+    private void dockCompanion(FrameLayout stage) {
+        companion = new CompanionView(this, info, gameSettings, null);
+        companion.setVisibility(View.GONE);
+        companion.onNeed(parts -> refreshCompanion());
+        stage.addView(companion, new FrameLayout.LayoutParams(0, 0));
+        docked = settings.getBoolean("companion-docked", false);
+        screen.dockPlacement(area -> {
+            boolean show = docked && ready && !area.isEmpty();
+            companion.setVisibility(show ? View.VISIBLE : View.GONE);
+            if (!show) return;
+            FrameLayout.LayoutParams at = (FrameLayout.LayoutParams) companion.getLayoutParams();
+            int width = Math.round(area.width()), height = Math.round(area.height());
+            int left = Math.round(area.left), top = Math.round(area.top);
+            if (at.width == width && at.height == height && at.leftMargin == left && at.topMargin == top) return;
+            at.width = width;
+            at.height = height;
+            at.leftMargin = left;
+            at.topMargin = top;
+            companion.setLayoutParams(at);
+        });
+        screen.docked(docked);
+    }
+
+    /** Reads the game away from the main thread, then hands the result over on it. */
+    private void read(Set<GameInfo.Part> parts, Consumer<GameInfo.Team> done) {
+        reader.execute(() -> {
+            GameInfo.Team found;
+            try {
+                found = info.read((address, size) -> null, parts); // It asks the 3DS core for memory itself.
+            } catch (RuntimeException error) {
+                Logs.w("Could not read the 3DS game", error);
+                found = GameInfo.unreadable();
+            }
+            GameInfo.Team team = found;
+            handler.post(() -> { if (!isDestroyed()) done.accept(team); });
+        });
+    }
+
+    private void refreshCompanion() {
+        if (!ready || inMenu || reading) return;
+        reading = true;
+        // While it is hidden, only the team: the reader has to find the game's data soon after the save is loaded,
+        // before the player walks away from where the save says they are.
+        boolean hidden = companion.getVisibility() != View.VISIBLE;
+        Set<GameInfo.Part> parts = hidden ? Set.of() : companion.parts();
+        read(parts, team -> {
+            reading = false;
+            followBattle(team);
+            if (hidden) {
+                if (companion.tracking()) companion.note(team);
+                return;
+            }
+            if (parts.equals(companion.parts())) companion.update(team);
+            else refreshCompanion(); // Another tab was opened meanwhile, which needs other things.
+        });
+    }
+
+    /**
+     * The battle's own buttons are on the bottom screen, so the companion steps aside when one starts and comes back
+     * when it ends. Opening it during the battle keeps it open.
+     */
+    private void followBattle(GameInfo.Team team) {
+        boolean battle = team.battle() != null;
+        if (battle && !inBattle && docked) {
+            docked = false;
+            steppedAside = true;
+            screen.docked(false);
+        } else if (!battle && steppedAside) {
+            steppedAside = false;
+            docked = true;
+            screen.docked(true);
+        }
+        inBattle = battle;
+    }
+
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            refreshCompanion();
+            handler.postDelayed(this, 1000);
+        }
+    };
+
+    /** Upright, the companion takes the bottom screen's place and gives it back; sideways it opens over the paused game. */
+    private void teamButton() {
+        if (!ready || inMenu || stopped) return;
+        if (screen.canDock()) {
+            docked = !docked;
+            steppedAside = false;
+            settings.edit().putBoolean("companion-docked", docked).apply();
+            screen.docked(docked);
+            refreshCompanion();
+            return;
+        }
+        inMenu = true;
+        release();
+        applyPause();
+        gameInfo(this::resumeGame);
+    }
+
+    private void gameInfo(Runnable closed) {
+        read(EnumSet.of(GameInfo.Part.DEX), team -> {
+            if (!inMenu || stopped || isFinishing()) return;
+            dialog = CompanionView.window(this, info, gameSettings, team, this::read, () -> {
+                if (companion != null) companion.reloadRun();
+                closed.run();
+            });
+            dialog.show();
+        });
+    }
+
     private Button overlay(String label, int size, int height, Runnable action) {
         Button button = Ui.button(this, label, false);
         button.setTextSize(size);
@@ -160,6 +297,10 @@ public final class ThreeDsActivity extends Activity {
             store.markPlayed(game);
             status.setVisibility(View.GONE);
             menu.setText("Pause");
+            if (companion != null) {
+                screen.relayout(); // The companion waited for the game.
+                handler.post(poll);
+            }
             tab.setVisibility(tabAllowed ? View.VISIBLE : View.INVISIBLE);
             explainSilence();
         }
@@ -232,37 +373,38 @@ public final class ThreeDsActivity extends Activity {
     }
 
     private void showPauseItems() {
-        String[] choices = {fast ? "Disable fast forward" : "Fast forward", "Controller skin",
-                showControls ? "Hide touch controls" : "Show touch controls",
-                compatible() ? "Use normal graphics" : "Use compatibility graphics", "Restart game", "Back to library"};
+        Map<String, Runnable> choices = new LinkedHashMap<>();
+        choices.put(fast ? "Disable fast forward" : "Fast forward", () -> {
+            fast(!fast);
+            resumeGame();
+        });
+        if (info != null) choices.put("Game info", () -> gameInfo(this::showPauseItems));
+        choices.put("Controller skin", this::skinPicker);
+        choices.put(showControls ? "Hide touch controls" : "Show touch controls", () -> {
+            showControls = !showControls;
+            screen.controlsVisible(showControls);
+            resumeGame();
+        });
+        choices.put(compatible() ? "Use normal graphics" : "Use compatibility graphics", () ->
+                confirm(compatible() ? "Use normal graphics?" : "Use compatibility graphics?",
+                        compatible() ? "Faster. The game has to restart."
+                                : "Slower, but can fix a black or broken picture. The game has to restart.",
+                        "Restart", () -> {
+                            // Written at once, because this process is about to end.
+                            if (!gameSettings.edit().putBoolean("compatible", !compatible()).commit()) {
+                                Logs.w("Could not save the graphics choice");
+                            }
+                            restart();
+                        }));
+        choices.put("Restart game", () -> confirm("Restart game?", null, "Restart", this::restart));
+        choices.put("Share logs", () -> {
+            Logs.share(this);
+            showPauseItems(); // Still there when the player comes back.
+        });
+        choices.put("Back to library", () -> confirm("Leave the game?", null, "Leave", this::finish));
         show(new AlertDialog.Builder(this).setTitle("Game paused")
                 .setOnCancelListener(d -> resumeGame()).setNegativeButton("Resume", (d, w) -> resumeGame())
-                .setItems(choices, (d, which) -> {
-                    switch (which) {
-                        case 0 -> {
-                            fast(!fast);
-                            resumeGame();
-                        }
-                        case 1 -> skinPicker();
-                        case 2 -> {
-                            showControls = !showControls;
-                            screen.controlsVisible(showControls);
-                            resumeGame();
-                        }
-                        case 3 -> confirm(compatible() ? "Use normal graphics?" : "Use compatibility graphics?",
-                                compatible() ? "Faster. The game has to restart."
-                                        : "Slower, but can fix a black or broken picture. The game has to restart.",
-                                "Restart", () -> {
-                                    // Written at once, because this process is about to end.
-                                    if (!gameSettings.edit().putBoolean("compatible", !compatible()).commit()) {
-                                        Logs.w("Could not save the graphics choice");
-                                    }
-                                    restart();
-                                });
-                        case 4 -> confirm("Restart game?", null, "Restart", this::restart);
-                        case 5 -> confirm("Leave the game?", null, "Leave", this::finish);
-                    }
-                }));
+                .setItems(choices.keySet().toArray(new String[0]), (d, which) -> new ArrayList<>(choices.values()).get(which).run()));
     }
 
     /** There are no save states here, so everything that closes the game says what is at stake. */
