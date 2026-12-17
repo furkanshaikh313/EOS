@@ -20,6 +20,8 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
@@ -54,7 +56,8 @@ final class EmulatorSession {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final GameStore store;
     private final GameStore.Game game;
-    private final File core;
+    private File core;
+    private final File normalCore;
     private final Client client;
     private String[] cheats;
     private final Context context;
@@ -92,6 +95,122 @@ final class EmulatorSession {
         this.deviceMicrophone = deviceMicrophone
                 && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         core = new File(context.getApplicationInfo().nativeLibraryDir, game.console().libraryName());
+        normalCore = core;
+        linkCoreFile = new File(context.getApplicationInfo().nativeLibraryDir, "lib" + LINK_CORE + "_libretro_android.so");
+    }
+
+    // Link play, for the third-generation Pokemon games. gpSP runs them while linked, because it fakes
+    // the link cable and the wireless adapter over the network and copes with its delay. VBA-M cannot
+    // read gpSP's states nor gpSP VBA-M's, so linking, and going back, restart from the in-game save.
+    private static final String LINK_CORE = "gpsp";
+    private final File linkCoreFile;
+    private LinkSession link;
+    private volatile boolean linkCore;
+    private final LinkSession.Core linkBridge = new LinkSession.Core() {
+        @Override public void start(int player) { linkStart(player); }
+        @Override public boolean joined(int player) { return linkJoined(player); }
+        @Override public void left(int player) { linkLeft(player); }
+        @Override public void stop() { linkStop(); }
+        @Override public void receive(byte[] data, int player) { linkReceive(data, player); }
+        @Override public byte[] take() { return linkTake(); }
+    };
+
+    /** Ruby, Sapphire, Emerald, FireRed and LeafGreen, which gpSP can link, read from the cartridge's code. */
+    static boolean canLink(GameStore.Game game, File rom) {
+        if (game.console() != Console.GBA) return false;
+        try (RandomAccessFile file = new RandomAccessFile(rom, "r")) {
+            byte[] code = new byte[3];
+            file.seek(0xAC);
+            file.readFully(code);
+            String family = new String(code, java.nio.charset.StandardCharsets.US_ASCII);
+            return java.util.List.of("AXV", "AXP", "BPE", "BPR", "BPG").contains(family);
+        } catch (IOException error) {
+            return false;
+        }
+    }
+
+    /** Whether the game runs on the link core, linked or not. */
+    boolean onLinkCore() { return linkCore; }
+
+    /**
+     * Hosts ([host] null) or joins the phone at [host]:[port]. The first time, the game restarts from its
+     * in-game save. [listener] hears what happens, on the main thread.
+     */
+    void startLink(String host, int port, String label, LinkSession.Listener listener) {
+        LinkSession.Listener onMain = (message, ended) -> main.post(() -> { if (!closed) listener.event(message, ended); });
+        WORKER.execute(() -> {
+            if (!opened || closed) return;
+            try {
+                if (link != null) link.close(linkBridge);
+                link = null;
+                if (!linkCore) {
+                    if (!linkCoreFile.isFile()) throw new IOException("This build of EOS does not include the link core.");
+                    switchCore(true);
+                }
+                String protocol = linkProtocol();
+                if (!linkReady() || protocol == null) throw new IOException("This game cannot link here.");
+                link = host == null ? LinkSession.host(protocol, label, onMain)
+                        : LinkSession.join(new InetSocketAddress(host, port), protocol, onMain);
+                Logs.i("Link: " + (host == null ? "hosting on port " + link.port() : "joining a friend") + " with " + protocol);
+                wake();
+            } catch (IOException | RuntimeException error) {
+                Logs.w("Link failed", error);
+                if (link != null) link.close(linkBridge);
+                link = null;
+                if (!opened) {
+                    fail(error instanceof IOException ? (IOException) error : new IOException(error));
+                    return;
+                }
+                onMain.event(error.getMessage() == null ? "Could not start linking." : error.getMessage(), true);
+                wake();
+            }
+        });
+    }
+
+    /** Leaves the link and goes back to the usual core, from the in-game save. */
+    void stopLink(Runnable done) {
+        WORKER.execute(() -> {
+            if (!opened || closed) return;
+            if (link != null) link.close(linkBridge);
+            link = null;
+            if (linkCore) {
+                try {
+                    switchCore(false);
+                } catch (IOException | RuntimeException error) {
+                    fail(error instanceof IOException ? (IOException) error : new IOException(error));
+                    return;
+                }
+            }
+            main.post(() -> { if (!closed) done.run(); });
+            wake();
+        });
+    }
+
+    /** Called by the core, inside a frame, while it waits for the other phones. */
+    @SuppressWarnings("unused")
+    private void linkPoll() {
+        if (link != null) link.poll(linkBridge);
+    }
+
+    private void switchCore(boolean toLink) throws IOException {
+        if (!flushBattery(true)) throw new IOException("Could not write the in-game save, so the game was not restarted.");
+        stopAudio();
+        stopMicrophone();
+        closeCore();
+        opened = false;
+        if (toLink) {
+            // A copy of the in-game save as it was before linking, in case the other core mishandles it.
+            byte[] before = readFile(store.battery(game));
+            if (before != null) writeFile(new File(store.saveDirectory(game), "battery-before-link.sav"), before);
+            // The automatic resume point holds an older in-game save, which would undo trades made while linked.
+            new AtomicFile(store.state(game, GameStore.AUTO)).delete();
+        }
+        core = toLink ? linkCoreFile : normalCore;
+        linkCore = toLink;
+        Logs.i("Link: running on " + core.getName());
+        boot();
+        setCheats(toLink ? new String[0] : cheats);
+        updateFrameRate();
     }
 
     void start(boolean resume) {
@@ -181,7 +300,8 @@ final class EmulatorSession {
     void save(String slot, Consumer<Boolean> done) {
         WORKER.execute(() -> {
             if (!opened || closed) return;
-            boolean success = saveState(slot);
+            if (linkCore) tell("Save states are off while linked. Save in the game instead.");
+            boolean success = !linkCore && saveState(slot);
             main.post(() -> { if (!closed) done.accept(success); });
         });
     }
@@ -202,7 +322,8 @@ final class EmulatorSession {
         WORKER.execute(() -> {
             if (!opened || closed) return;
             boolean success = false;
-            try {
+            if (linkCore) tell("Save states are off while linked.");
+            else try {
                 byte[] bytes = readFile(store.state(game, slot));
                 if (bytes != null) {
                     // Keep where the player was, so loading the wrong state can be undone.
@@ -249,7 +370,7 @@ final class EmulatorSession {
     void cheats(String[] codes) {
         WORKER.execute(() -> {
             cheats = codes;
-            if (opened && !closed) setCheats(codes);
+            if (opened && !closed && !linkCore) setCheats(codes);
         });
     }
 
@@ -271,6 +392,8 @@ final class EmulatorSession {
         playing = false;
         stopAudio();
         stopMicrophone();
+        if (link != null) link.close(linkBridge);
+        link = null;
         if (!opened) return;
         try {
             persistProgress();
@@ -311,7 +434,9 @@ final class EmulatorSession {
         try {
             Input controls = input;
             if ((controls.buttons() & (1 << PlayerView.L2)) == 0) stopMicrophone();
-            boolean accelerated = fast;
+            // The other phones run at normal speed; a faster game would lose them.
+            boolean accelerated = fast && !linkCore;
+            if (link != null) link.pump(linkBridge);
             if (accelerated || muted) stopAudio();
             int steps = frames;
             if (accelerated) {
@@ -330,6 +455,7 @@ final class EmulatorSession {
                     throw new IOException("The emulation core stopped.");
                 }
                 ++done;
+                if (link != null) link.pump(linkBridge);
                 if (last) break;
             }
             if (accelerated) logSpeed(done);
@@ -370,7 +496,8 @@ final class EmulatorSession {
 
     private void persistProgress() {
         if (!hasPlayed || !dirty) return;
-        boolean saved = saveState("auto");
+        // gpSP's states would not open with the usual core next time; the in-game save is enough.
+        boolean saved = linkCore || saveState("auto");
         boolean battery = flushBattery(false);
         if (saved && battery) dirty = false;
     }
@@ -593,6 +720,8 @@ final class EmulatorSession {
     private void fail(Exception error) {
         Logs.e("Emulation failed", error);
         playing = false;
+        if (link != null) link.close(linkBridge);
+        link = null;
         stopAudio();
         stopMicrophone();
         if (opened) {
@@ -616,4 +745,12 @@ final class EmulatorSession {
     private native byte[] readMemory(long address, int size);
     private native void resetCore();
     private native void setCheats(String[] cheats);
+    private native boolean linkReady();
+    private native String linkProtocol();
+    private native void linkStart(int player);
+    private native boolean linkJoined(int player);
+    private native void linkLeft(int player);
+    private native void linkStop();
+    private native void linkReceive(byte[] data, int player);
+    private native byte[] linkTake();
 }

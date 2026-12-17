@@ -4,6 +4,7 @@
 #include <android/log.h>
 #include <dlfcn.h>
 #include <algorithm>
+#include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <cstring>
@@ -62,6 +63,16 @@ struct Session {
     jintArray javaPixels = nullptr;
     jshortArray javaAudio = nullptr;
     jsize audioCapacity = 0;
+    // Link play: the core's packet interface, and packets it sent that Java has not yet taken.
+    // Each is a big-endian 16-bit receiver and 32-bit length, then the data.
+    retro_netpacket_callback netpacket{};
+    bool hasNetpacket = false, linked = false;
+    std::vector<uint8_t> outbox;
+    // Set during step, so the core can read the network in the middle of a frame.
+    JNIEnv* stepEnv = nullptr;
+    jobject stepObject = nullptr;
+    jmethodID linkPollMethod = nullptr;
+    std::chrono::steady_clock::time_point lastPoll{};
 
 #define RETRO_FUNCTIONS(X) \
     X(retro_api_version) X(retro_init) X(retro_deinit) X(retro_get_system_info) \
@@ -288,6 +299,11 @@ bool environment(unsigned command, void* data) {
         case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
         case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL:
             return true;
+        case RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE:
+            if (!data) return false;
+            session.netpacket = *static_cast<const retro_netpacket_callback*>(data);
+            session.hasNetpacket = session.netpacket.start && session.netpacket.receive;
+            return true;
         case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: {
             const auto* map = static_cast<const retro_memory_map*>(data);
             session.memoryMap.clear();
@@ -411,6 +427,10 @@ void Session::open() {
         if (std::ifstream(systemDir + "/bios7.bin").good() && std::ifstream(systemDir + "/bios9.bin").good()) {
             options.emplace("melonds_sysfile_mode", "native");
         }
+    } else if (corePath.find("gpsp") != std::string::npos) {
+        // Only for link play. The game's clock follows the phone, as it does with VBA-M.
+        options.emplace("gpsp_rtc_time_source", "system");
+        if (wantsGbaClock(romPath)) options.emplace("gpsp_rtc", "enabled");
     } else if (corePath.find("vbam") != std::string::npos) {
         if (std::ifstream(systemDir + "/gba_bios.bin").good()) options.emplace("vbam_usebios", "enabled");
         if (wantsGbaClock(romPath)) options.emplace("vbam_forceRTCenable", "enabled");
@@ -447,6 +467,8 @@ void Session::open() {
 }
 
 void Session::close(JNIEnv* env) {
+    if (linked && netpacket.stop) netpacket.stop();
+    linked = false;
     if (loaded) retro_unload_game();
     if (hardware.context_destroy) hardware.context_destroy();
     if (initialized) retro_deinit();
@@ -473,6 +495,34 @@ std::string stringFromJava(JNIEnv* env, jstring value) {
 
 void fail(JNIEnv* env, const char* message) {
     env->ThrowNew(env->FindClass("java/io/IOException"), message);
+}
+
+constexpr size_t maxOutbox = 4 * 1024 * 1024;
+
+void linkSend(int, const void* buf, size_t len, uint16_t client_id) {
+    auto& s = *current;
+    if (!s.linked || !buf || !len || len > 64 * 1024) return;
+    // A phone that stopped reading is dropped by Java long before this fills.
+    if (s.outbox.size() + len + 6 > maxOutbox) return;
+    const auto* bytes = static_cast<const uint8_t*>(buf);
+    const uint8_t header[6] = {
+        static_cast<uint8_t>(client_id >> 8), static_cast<uint8_t>(client_id),
+        static_cast<uint8_t>(len >> 24), static_cast<uint8_t>(len >> 16),
+        static_cast<uint8_t>(len >> 8), static_cast<uint8_t>(len)};
+    s.outbox.insert(s.outbox.end(), header, header + sizeof header);
+    s.outbox.insert(s.outbox.end(), bytes, bytes + len);
+}
+
+// The GBA wireless adapter waits for answers inside a frame and asks for news about every
+// quarter of an emulated millisecond. Java's network is read at most once a real millisecond.
+void linkPoll() {
+    auto& s = *current;
+    if (!s.linked || !s.stepEnv || !s.linkPollMethod) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - s.lastPoll < std::chrono::milliseconds(1)) return;
+    s.lastPoll = now;
+    s.stepEnv->CallVoidMethod(s.stepObject, s.linkPollMethod);
+    if (s.stepEnv->ExceptionCheck()) s.stepEnv->ExceptionClear();
 }
 
 jbyteArray copyBytes(JNIEnv* env, const void* data, size_t size) {
@@ -506,6 +556,7 @@ extern "C" JNIEXPORT void JNICALL JNI_SESSION(openCore)(
         const auto type = env->GetObjectClass(object);
         current->videoMethod = env->GetMethodID(type, "acceptVideo", "([IIIF)V");
         current->audioMethod = env->GetMethodID(type, "acceptAudio", "([SII)V");
+        current->linkPollMethod = env->GetMethodID(type, "linkPoll", "()V");
         if (microphone) {
             env->GetJavaVM(&current->vm);
             current->bridge = env->NewGlobalRef(object);
@@ -551,7 +602,13 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_SESSION(step)(
     s.frameReady = false;
     s.pcm.clear();
     if (s.frameTime.callback) s.frameTime.callback(s.frameTime.reference);
+    s.stepEnv = env;
+    s.stepObject = object;
+    if (s.linked && s.netpacket.poll) s.netpacket.poll();
     s.retro_run();
+    s.stepEnv = nullptr;
+    s.stepObject = nullptr;
+    if (env->ExceptionCheck()) return false;
     if (s.frameReady) {
         const auto size = static_cast<jsize>(s.pixels.size());
         if (!s.javaPixels || env->GetArrayLength(s.javaPixels) < size) {
@@ -661,4 +718,61 @@ extern "C" JNIEXPORT void JNICALL JNI_SESSION(setCheats)(JNIEnv* env, jobject, j
         current->retro_cheat_set(index, true, text.c_str());
         env->DeleteLocalRef(code);
     }
+}
+
+// Link play, all on the emulator worker. The host is player 0 and its friends 1 to 3.
+extern "C" JNIEXPORT jboolean JNICALL JNI_SESSION(linkReady)(JNIEnv*, jobject) {
+    return current && current->hasNetpacket;
+}
+
+// Phones link only when their cores speak the same protocol.
+extern "C" JNIEXPORT jstring JNICALL JNI_SESSION(linkProtocol)(JNIEnv* env, jobject) {
+    if (!current || !current->hasNetpacket) return nullptr;
+    return env->NewStringUTF(current->netpacket.protocol_version ? current->netpacket.protocol_version : "unnamed");
+}
+
+extern "C" JNIEXPORT void JNICALL JNI_SESSION(linkStart)(JNIEnv*, jobject, jint player) {
+    auto& s = *current;
+    if (!s.hasNetpacket || s.linked) return;
+    s.outbox.clear();
+    s.linked = true;
+    s.netpacket.start(static_cast<uint16_t>(player), linkSend, linkPoll);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL JNI_SESSION(linkJoined)(JNIEnv*, jobject, jint player) {
+    auto& s = *current;
+    if (!s.linked) return false;
+    return !s.netpacket.connected || s.netpacket.connected(static_cast<uint16_t>(player));
+}
+
+extern "C" JNIEXPORT void JNICALL JNI_SESSION(linkLeft)(JNIEnv*, jobject, jint player) {
+    auto& s = *current;
+    if (s.linked && s.netpacket.disconnected) s.netpacket.disconnected(static_cast<uint16_t>(player));
+}
+
+extern "C" JNIEXPORT void JNICALL JNI_SESSION(linkStop)(JNIEnv*, jobject) {
+    auto& s = *current;
+    if (!s.linked) return;
+    s.linked = false;
+    s.outbox.clear();
+    if (s.netpacket.stop) s.netpacket.stop();
+}
+
+extern "C" JNIEXPORT void JNICALL JNI_SESSION(linkReceive)(JNIEnv* env, jobject, jbyteArray data, jint player) {
+    auto& s = *current;
+    const auto size = env->GetArrayLength(data);
+    if (!s.linked || size <= 0) return;
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    env->GetByteArrayRegion(data, 0, size, reinterpret_cast<jbyte*>(bytes.data()));
+    s.netpacket.receive(bytes.data(), bytes.size(), static_cast<uint16_t>(player));
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL JNI_SESSION(linkTake)(JNIEnv* env, jobject) {
+    auto& s = *current;
+    if (s.outbox.empty()) return nullptr;
+    auto result = env->NewByteArray(static_cast<jsize>(s.outbox.size()));
+    if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(s.outbox.size()),
+                                        reinterpret_cast<const jbyte*>(s.outbox.data()));
+    s.outbox.clear();
+    return result;
 }

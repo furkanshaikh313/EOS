@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = Split-Path $PSScriptRoot
-$cores = @('nestopia', 'snes9x', 'mupen64plus_next_gles3', 'gambatte', 'vbam', 'melondsds', 'genesis_plus_gx')
+$cores = @('nestopia', 'snes9x', 'mupen64plus_next_gles3', 'gambatte', 'vbam', 'melondsds', 'genesis_plus_gx', 'gpsp')
 $base = 'https://buildbot.libretro.com/nightly/android/latest'
 $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
 if (!$curl) { $curl = Get-Command curl -CommandType Application }

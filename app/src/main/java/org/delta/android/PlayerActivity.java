@@ -28,7 +28,10 @@ import android.view.Surface;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
+import android.text.InputType;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
@@ -65,6 +68,10 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     private TextView status;
     private Button menu, tab, screens, touch;
     private EmulatorSession session;
+    // Link play with friends' phones: whether this game can, and what the link is doing.
+    private boolean linkable, linkOn;
+    private String linkNews;
+    private Thread linkFinder;
     /** Live details EOS can read for this game; null for most games. */
     private GameInfo info;
     private SharedPreferences controllerSettings, gameSettings, playback;
@@ -127,6 +134,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
             session = new EmulatorSession(this, store, game, this, getIntent().getBooleanExtra("mute", false),
                     game.console() == Console.DS && getIntent().getBooleanExtra("mic", false),
                     cheats.active(game.console()));
+            linkable = EmulatorSession.canLink(game, store.rom(game));
             session.speed(speed);
             session.start(true);
         } catch (LinkageError unavailable) {
@@ -577,12 +585,20 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
     }
 
     private void showPauseItems() {
-        String[] choices = {"Save state", "Load state", "Undo last load", "Cheats",
+        String[] base = {"Save state", "Load state", "Undo last load", "Cheats",
                 fast ? "Disable fast forward" : "Fast forward " + speedName(speed), "Fast-forward speed", "Hold buttons",
                 showControls ? "Hide touch controls" : "Show touch controls", "Controller skin", "Map controller / keyboard",
                 "Restart game", "Save screenshot", "Share logs", "Back to library"};
+        // "Link with friends" comes first for games that can link; the cases below keep their numbers.
+        String[] choices = base;
+        if (linkable) {
+            choices = new String[base.length + 1];
+            choices[0] = linkOn ? "Linked with friends" : "Link with friends";
+            System.arraycopy(base, 0, choices, 1, base.length);
+        }
+        final int first = linkable ? 1 : 0;
         // "Game info" appears after Cheats only for games EOS can read; the cases below keep their numbers.
-        final int infoAt = 4;
+        final int infoAt = 4 + first;
         if (info != null) {
             String[] longer = new String[choices.length + 1];
             System.arraycopy(choices, 0, longer, 0, infoAt);
@@ -592,11 +608,15 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         }
         show(resumeOnCancel(new AlertDialog.Builder(this).setTitle("Game paused")
                 .setItems(choices, (d, picked) -> {
+                    if (linkable && picked == 0) {
+                        linkMenu();
+                        return;
+                    }
                     if (info != null && picked == infoAt) {
                         gameInfo(false);
                         return;
                     }
-                    int which = info != null && picked > infoAt ? picked - 1 : picked;
+                    int which = (info != null && picked > infoAt ? picked - 1 : picked) - first;
                     switch (which) {
                         case 0 -> slots(true);
                         case 1 -> slots(false);
@@ -639,6 +659,126 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
                         case 13 -> exitGame();
                     }
                 })));
+    }
+
+    // Link play. Everyone needs EOS and a third-generation Pokemon game, on the same Wi-Fi or hotspot.
+
+    private void linkMenu() {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setOnCancelListener(d -> showPauseItems());
+        if (linkOn) {
+            show(builder.setTitle("Linked with friends")
+                    .setMessage((linkNews == null ? "" : linkNews + "\n\n")
+                            + "Battle or trade upstairs in a Pok\u00e9mon Center. Do not pause for long while linked: "
+                            + "after a few seconds the other games give up.\n\nStopping restarts the game from its in-game save.")
+                    .setNegativeButton("Back", (d, w) -> showPauseItems())
+                    .setPositiveButton("Stop linking", (d, w) -> stopLink()));
+            return;
+        }
+        builder.setTitle("Link with friends")
+                .setMessage("Battle and trade with friends on the same Wi-Fi or hotspot. Everyone needs EOS and "
+                        + "their own Ruby, Sapphire, Emerald, FireRed or LeafGreen.\n\n"
+                        + (session.onLinkCore() ? "" : "Save in the game first: linking restarts the game from its in-game save. ")
+                        + "Save states and fast forward are off while linked.\n\n"
+                        + "One phone hosts and the others join it.")
+                .setNegativeButton("Back", (d, w) -> showPauseItems())
+                .setNeutralButton("Join", (d, w) -> findHosts())
+                .setPositiveButton("Host", (d, w) -> startLink(null, 0));
+        show(builder);
+    }
+
+    private void startLink(String host, int port) {
+        linkOn = true;
+        linkNews = host == null ? "Waiting for friends to join." : "Joining your friend.";
+        session.startLink(host, port, game.title(), (news, ended) -> {
+            linkNews = news;
+            if (ended) linkOn = false;
+            message(news);
+        });
+        if (host == null) {
+            List<String> addresses = LinkSession.addresses();
+            show(new AlertDialog.Builder(this).setTitle("Hosting")
+                    .setMessage("Ask your friends to open the pause menu, tap Link with friends, then Join."
+                            + (addresses.isEmpty() ? "\n\nThis phone is not on a Wi-Fi network or hotspot."
+                            : "\n\nIf they do not see this phone, they can type " + String.join(" or ", addresses) + "."))
+                    .setOnCancelListener(d -> resumeGame())
+                    .setPositiveButton("Play", (d, w) -> resumeGame()));
+        } else resumeGame();
+    }
+
+    private void stopLink() {
+        linkOn = false;
+        linkNews = null;
+        session.stopLink(() -> message("Back to normal play, from the in-game save."));
+        resumeGame();
+    }
+
+    /** Lists hosts on the network as they are found, for six seconds. */
+    private void findHosts() {
+        ArrayAdapter<LinkSession.Host> hosts = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
+        android.net.wifi.WifiManager wifi = getApplicationContext().getSystemService(android.net.wifi.WifiManager.class);
+        // Many phones drop broadcasts to save power unless an app asks for them.
+        android.net.wifi.WifiManager.MulticastLock lock = wifi == null ? null : wifi.createMulticastLock("eos-link");
+        if (lock != null) {
+            lock.setReferenceCounted(false);
+            lock.acquire();
+        }
+        AlertDialog list = new AlertDialog.Builder(this).setTitle("Looking for friends\u2026")
+                .setAdapter(hosts, (d, which) -> {
+                    LinkSession.Host host = hosts.getItem(which);
+                    if (host != null) startLink(host.address().getAddress().getHostAddress(), host.address().getPort());
+                })
+                .setNegativeButton("Back", (d, w) -> linkMenu())
+                .setNeutralButton("Type address", (d, w) -> typeAddress())
+                .setOnCancelListener(d -> linkMenu()).create();
+        list.setOnDismissListener(d -> {
+            if (linkFinder != null) linkFinder.interrupt();
+            linkFinder = null;
+            if (lock != null) lock.release();
+            if (dialog == list) dialog = null;
+        });
+        dialog = list;
+        list.show();
+        Handler ui = new Handler(Looper.getMainLooper());
+        linkFinder = LinkSession.find(6000, host -> ui.post(() -> {
+            if (list.isShowing()) hosts.add(host);
+        }), () -> ui.post(() -> {
+            if (!list.isShowing()) return;
+            list.setTitle(hosts.isEmpty() ? "No one found. Is your friend hosting on this Wi-Fi?" : "Pick your friend");
+        }));
+    }
+
+    private void typeAddress() {
+        EditText field = new EditText(this);
+        field.setInputType(InputType.TYPE_CLASS_PHONE);
+        field.setHint("192.168.1.5");
+        int pad = Ui.dp(this, 20);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(pad, Ui.dp(this, 8), pad, 0);
+        box.addView(field);
+        show(new AlertDialog.Builder(this).setTitle("Friend\u2019s address")
+                .setMessage("Your friend\u2019s phone shows it after they tap Host.")
+                .setView(box)
+                .setOnCancelListener(d -> linkMenu())
+                .setNegativeButton("Back", (d, w) -> linkMenu())
+                .setPositiveButton("Join", (d, w) -> {
+                    String text = field.getText().toString().trim();
+                    int port = LinkSession.PORT;
+                    int colon = text.lastIndexOf(':');
+                    if (colon > 0) {
+                        try {
+                            port = Integer.parseInt(text.substring(colon + 1));
+                        } catch (NumberFormatException bad) {
+                            port = -1;
+                        }
+                        text = text.substring(0, colon);
+                    }
+                    if (!text.matches("\\d{1,3}(\\.\\d{1,3}){3}") || port <= 0 || port > 65535) {
+                        message("Type the numbers your friend\u2019s phone shows, such as 192.168.1.5.");
+                        typeAddress();
+                        return;
+                    }
+                    startLink(text, port);
+                }));
     }
 
     /** The FF key: fast forward on or off, as in the pause menu. */

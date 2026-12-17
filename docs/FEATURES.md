@@ -17,6 +17,7 @@
 - DS touch screen, simulated or real microphone, one-screen mode, and a touch panel beside the big top screen
 - Fast forward from 1.5× to 9×, remembered per console, with an **FF** button on the controller (not on N64 or imported skins). Hold FF to pick 3×, 5×, 6×, 7×, 8× or 9×. A phone that is too slow for the chosen speed runs as fast as it can. On 3DS, FF always runs as fast as the phone can
 - Screenshots, optional video smoothing
+- **Link play** (new, untested on phones): Ruby, Sapphire, Emerald, FireRed and LeafGreen can battle and trade with friends' phones on the same Wi-Fi or hotspot, from **Link with friends** in the pause menu. One phone hosts and up to three join. Emerald, FireRed and LeafGreen meet as with the wireless adapter, Ruby and Sapphire as with the cable. While linked the game runs on gpSP, without save states or fast forward
 
 **Saves**
 - Unlimited save states with pictures, names and locks

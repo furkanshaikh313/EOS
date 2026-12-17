@@ -31,7 +31,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File ./tools/fetch-andr
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File ./tools/build-android.ps1
 ```
 
-The first script downloads the seven emulator cores for both processor types into `app/src/main/jniLibs/`. They are Libretro's *nightly* builds, so downloads from different days can differ. Add `-Offline` to the second script once everything has been downloaded.
+The first script downloads the eight emulator cores for both processor types into `app/src/main/jniLibs/`. They are Libretro's *nightly* builds, so downloads from different days can differ. Add `-Offline` to the second script once everything has been downloaded.
 
 On macOS or Linux, run `./gradlew :app:assembleDebug :app:lintDebug`.
 

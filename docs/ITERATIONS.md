@@ -139,6 +139,13 @@ A player's own Black 2 then gave the sequels their region map and badges, which 
 - Found on the way: live records keep their battle numbers further on than the save does, so the live team had never been accepted and the save's was shown instead. Conditions are a number in these games, not bits.
 - **Share logs** is now in the pause menus too, and `-PtestBuild` makes an app called EOS Test that installs beside the real one.
 
+### 29. Link play for the GBA Pokemon games (17 Dec)
+
+- **Link with friends** in the pause menu, for Ruby, Sapphire, Emerald, FireRed and LeafGreen: one phone hosts, friends on the same Wi-Fi or hotspot pick it from a list or type its address, and the games meet upstairs in a Pokémon Center.
+- VBA-M cannot link over a network. gpSP can: it fakes the wireless adapter (Emerald, FireRed, LeafGreen) and the cable (Ruby, Sapphire) and copes with delay. So the game restarts on gpSP from its in-game save while linked, and on VBA-M again afterwards. The two cannot read each other's states, so save states are off while linked and the automatic resume point is dropped, as it would bring back an older save. A copy of the save from before linking is kept as `battery-before-link.sav`.
+- EOS passes the core's packets over TCP; the host passes on what friends send each other. The wireless adapter waits for answers inside a frame, so the network is read then too, at most once a millisecond.
+- Checked on a PC only: host and three friends on one computer, a fourth refused, a 60 KB packet, 500 in order, someone leaving, the host leaving, a wrong core. **Not checked:** any of it in a game, on phones, or across real Wi-Fi.
+
 ## Lessons
 
 - Test what the player experiences: measure the sound, look at the screen.
