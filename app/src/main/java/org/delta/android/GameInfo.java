@@ -178,8 +178,11 @@ abstract class GameInfo {
         return hours + ":" + (minutes < 10 ? "0" : "") + minutes;
     }
 
-    /** The reader for this game, or null. Reads only the cartridge header. For 3DS see {@link ThreeDsReader#detect}. */
-    static GameInfo detect(Console console, File rom) {
+    /**
+     * The reader for this game, or null. Reads only the cartridge header; [pack] is where the reader keeps
+     * what it works out from the rest ({@link GamePack}). For 3DS see {@link ThreeDsReader#detect}.
+     */
+    static GameInfo detect(Console console, File rom, File pack) {
         byte[] header = new byte[0x200];
         try (RandomAccessFile file = new RandomAccessFile(rom, "r")) {
             if (file.length() < header.length) return null;
@@ -189,7 +192,7 @@ abstract class GameInfo {
         }
         return switch (console) {
             case GBC -> GameBoyReader.detect(header, rom);
-            case GBA -> Gen3Reader.detect(header, rom);
+            case GBA -> Gen3Reader.detect(header, rom, pack);
             case DS -> {
                 GameInfo found = Gen4Reader.detect(header, rom);
                 yield found != null ? found : Gen5Reader.detect(header, rom);

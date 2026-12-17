@@ -3,68 +3,108 @@ package org.delta.android;
 import java.util.List;
 
 /**
- * The region map of FireRed and LeafGreen, drawn from the player's own cartridge the way the game
- * draws it: four screens (Kanto and three of the Sevii Islands) of 8x8 tiles, and a table of where each
- * map section sits on them.
+ * The region map of FireRed and LeafGreen, and of games built on them, drawn from the player's own
+ * cartridge the way the game draws it: up to four screens (in FireRed, Kanto and three of the Sevii
+ * Islands) of 8x8 tiles, and a table of where each map section sits on them.
  *
- * Layout from pret's pokefirered (src/region_map.c and its symbol file). The table of section corners
- * is found by its first entries (Pallet Town at 4,11, Viridian City at 4,8, Pewter City at 4,4,
- * Cerulean City at 14,3), which appear once in the ROM; the art sits at fixed distances before it in
- * the same file's data, and each piece is checked before it is used, so a ROM laid out otherwise gets
- * no map rather than a wrong one. EOS ships none of this art.
+ * Layout from pret's pokefirered (src/region_map.c). Every piece is where the game's own code points
+ * ({@link Gen3Data} finds those places), so a game with its own region and art gets its own map. A game
+ * with one screen uses it for every section. Each piece is checked before it is used, so a cartridge laid
+ * out otherwise gets no map rather than a wrong one. EOS ships none of this art; what it reads is kept in
+ * the game's data pack.
  */
 final class KantoMap {
-    private static final long ROM = 0x08000000L;
-    private static final int TILES_WIDE = 30, TILES_HIGH = 20, FIRST_SECTION = 0x58, SECTIONS = 198;
+    private static final int TILES_WIDE = 30, TILES_HIGH = 20, FIRST_SECTION = 0x58, SECTIONS = 198, SCREENS = 4;
     /** The section grid starts this many tiles in from the screen's top-left corner. */
     private static final int GRID_INSET = 4;
-    private static final byte[] FIRST_CORNERS = {4, 0, 11, 0, 4, 0, 8, 0, 4, 0, 4, 0, 14, 0, 3, 0};
-    // Distances back from the corner table to the other data of region_map.c.
-    private static final int PALETTE = 0x2B84, TILES = 0x2844, SEVII_SECTIONS = 0x3BC, NAMES = 0x1B4, NAME_COUNT = 109;
-    private static final int[] SCREENS = {0x15C4, 0x1364, 0x1254, 0x1170};
-    private static final int RED_HEAD = 0x293C, LEAF_HEAD = 0x28C4, RED_PALETTE = 0x2BE4, LEAF_PALETTE = 0x2BC4;
     /** Map types (constants/map_types.h) whose own size says nothing about where they are on the map. */
     private static final int UNDERGROUND = 4, INDOOR = 8, SECRET_BASE = 9;
 
-    private final int[] palette = new int[80];
+    private final int[] palette;
     private final byte[] tiles, corners, sizes, sevii;
-    private final byte[][] screens = new byte[SCREENS.length][];
-    private final int[][] drawn = new int[SCREENS.length][];
-    private final int[][] crops = new int[SCREENS.length][];
+    private final byte[][] screens;
+    private final int[][] drawn = new int[SCREENS][];
+    private final int[][] crops = new int[SCREENS][];
     private final GameInfo.Icon redHead, leafHead;
-    /** Where sMapNames, a pointer to each section's name from the first, starts in the ROM. */
-    final int namesAt;
 
-    private KantoMap(byte[] rom, int table) {
-        for (int i = 0; i < palette.length; ++i) palette[i] = colour(u16(rom, table - PALETTE + 2 * i));
-        tiles = lz(rom, table - TILES);
-        for (int s = 0; s < SCREENS.length; ++s) screens[s] = lz(rom, table - SCREENS[s]);
-        corners = java.util.Arrays.copyOfRange(rom, table, table + 4 * SECTIONS);
-        sizes = java.util.Arrays.copyOfRange(rom, table + 4 * SECTIONS, table + 8 * SECTIONS);
-        sevii = java.util.Arrays.copyOfRange(rom, table - SEVII_SECTIONS, table - SEVII_SECTIONS + 90);
-        redHead = head(rom, table - RED_HEAD, table - RED_PALETTE);
-        leafHead = head(rom, table - LEAF_HEAD, table - LEAF_PALETTE);
-        namesAt = table - NAMES;
+    private KantoMap(int[] palette, byte[] tiles, byte[][] screens, byte[] corners, byte[] sizes, byte[] sevii,
+                     GameInfo.Icon redHead, GameInfo.Icon leafHead) {
+        this.palette = palette;
+        this.tiles = tiles;
+        this.screens = screens;
+        this.corners = corners;
+        this.sizes = sizes;
+        this.sevii = sevii;
+        this.redHead = redHead;
+        this.leafHead = leafHead;
     }
 
-    /** The map in [rom], or null when its data is not where FireRed and LeafGreen keep it. */
-    static KantoMap find(byte[] rom) {
-        for (int at = SCREENS[0]; at + 8 * SECTIONS <= rom.length; at += 4) {
-            boolean match = true;
-            for (int i = 0; i < FIRST_CORNERS.length && match; ++i) match = rom[at + i] == FIRST_CORNERS[i];
-            if (!match) continue;
-            if (!compressed(rom, at - TILES, 0x2000, 0x4000)) return null;
-            for (int distance : SCREENS) {
-                if (!compressed(rom, at - distance, TILES_WIDE * TILES_HIGH * 2, TILES_WIDE * TILES_HIGH * 2)) return null;
+    /**
+     * The map from its pieces' file offsets (-1 where not found): five palettes of 16 colours, the tiles
+     * and each screen LZ77-compressed, the Sevii screens' section lists (three of 30), the section corners
+     * and sizes (x and y, u16 each, from the first section), and each player's head and its palette. Null
+     * when the palette, the tiles, the first screen or the corners are missing or do not decode.
+     */
+    static KantoMap from(byte[] rom, int paletteAt, int tilesAt, int[] screensAt, int seviiAt, int cornersAt, int sizesAt,
+                         int heroAt, int heroPaletteAt, int heroineAt, int heroinePaletteAt) {
+        try {
+            if (paletteAt < 0 || tilesAt < 0 || screensAt[0] < 0 || cornersAt < 0) return null;
+            if (!colours(rom, paletteAt, 80) || !compressed(rom, tilesAt, 0x20, 0x8000)) return null;
+            int[] palette = new int[80];
+            for (int i = 0; i < palette.length; ++i) palette[i] = colour(u16(rom, paletteAt + 2 * i));
+            byte[] tiles = lz(rom, tilesAt);
+            byte[][] screens = new byte[SCREENS][];
+            // A screen may stop short of the last tiles (Unbound's does); the rest is blank.
+            int screenBytes = TILES_WIDE * TILES_HIGH * 2;
+            for (int s = 0; s < SCREENS; ++s) {
+                int at = screensAt[s];
+                if (at >= 0 && compressed(rom, at, screenBytes / 2, screenBytes)) {
+                    screens[s] = java.util.Arrays.copyOf(lz(rom, at), screenBytes);
+                } else if (s == 0) {
+                    return null;
+                } else {
+                    screens[s] = screens[0];
+                }
             }
-            try {
-                return new KantoMap(rom, at);
-            } catch (RuntimeException error) {
-                Logs.w("The region map data did not decode", error);
-                return null;
-            }
+            if (sizesAt < 0) sizesAt = cornersAt + 4 * SECTIONS;
+            if (cornersAt + 4 * SECTIONS > rom.length || sizesAt + 4 * SECTIONS > rom.length) return null;
+            byte[] corners = java.util.Arrays.copyOfRange(rom, cornersAt, cornersAt + 4 * SECTIONS);
+            byte[] sizes = java.util.Arrays.copyOfRange(rom, sizesAt, sizesAt + 4 * SECTIONS);
+            byte[] sevii = seviiAt >= 0 && seviiAt + 90 <= rom.length ? java.util.Arrays.copyOfRange(rom, seviiAt, seviiAt + 90) : new byte[90];
+            GameInfo.Icon hero = heroAt >= 0 && heroPaletteAt >= 0 ? head(rom, heroAt, heroPaletteAt) : null;
+            GameInfo.Icon heroine = heroineAt >= 0 && heroinePaletteAt >= 0 ? head(rom, heroineAt, heroinePaletteAt) : null;
+            return new KantoMap(palette, tiles, screens, corners, sizes, sevii, hero, heroine);
+        } catch (RuntimeException error) {
+            Logs.w("The region map data did not decode", error);
+            return null;
         }
-        return null;
+    }
+
+    void save(GamePack pack) {
+        pack.putText("map.txt", new String[] {"kanto"});
+        pack.putInts("map-palette.i32", palette);
+        pack.put("map-tiles.bin", tiles);
+        for (int s = 0; s < SCREENS; ++s) pack.put("map-screen" + s + ".bin", screens[s]);
+        pack.put("map-corners.bin", corners);
+        pack.put("map-sizes.bin", sizes);
+        pack.put("map-sevii.bin", sevii);
+        pack.putIcons("map-players.i32", java.util.Arrays.asList(redHead, leafHead));
+    }
+
+    static KantoMap load(GamePack pack) {
+        String[] kind = pack.text("map.txt");
+        if (kind == null || !"kanto".equals(kind[0])) return null;
+        byte[][] screens = new byte[SCREENS][];
+        for (int s = 0; s < SCREENS; ++s) screens[s] = pack.bytes("map-screen" + s + ".bin");
+        int[] palette = pack.ints("map-palette.i32");
+        byte[] tiles = pack.bytes("map-tiles.bin"), corners = pack.bytes("map-corners.bin"), sizes = pack.bytes("map-sizes.bin");
+        if (palette == null || tiles == null || corners == null || sizes == null || screens[0] == null) return null;
+        for (int s = 1; s < SCREENS; ++s) if (screens[s] == null) screens[s] = screens[0];
+        byte[] sevii = pack.bytes("map-sevii.bin");
+        List<GameInfo.Icon> players = pack.icons("map-players.i32");
+        return new KantoMap(palette, tiles, screens, corners, sizes, sevii == null ? new byte[90] : sevii,
+                players != null && players.size() > 0 ? players.get(0) : null,
+                players != null && players.size() > 1 ? players.get(1) : null);
     }
 
     /**
@@ -97,18 +137,6 @@ final class KantoMap {
         int originX = GRID_INSET * 8 - crop[0], originY = GRID_INSET * 8 - crop[1];
         return new GameInfo.WorldMap(width, height, shown, originX + left * 8, originY + top * 8, across * 8,
                 down * 8, originX + spotX * 8, originY + spotY * 8, marker);
-    }
-
-    /** Each section's name, from the first Kanto one, read with [text] (the game's character set). */
-    static String[] names(byte[] rom, int at, java.util.function.BiFunction<byte[], Integer, String> text) {
-        String[] out = new String[NAME_COUNT];
-        for (int i = 0; i < NAME_COUNT; ++i) {
-            long pointer = (rom[at + 4 * i] & 0xFFL) | (rom[at + 4 * i + 1] & 0xFFL) << 8
-                    | (rom[at + 4 * i + 2] & 0xFFL) << 16 | (rom[at + 4 * i + 3] & 0xFFL) << 24;
-            int offset = (int) (pointer - ROM);
-            out[i] = offset >= 0 && offset < rom.length ? text.apply(rom, offset) : null;
-        }
-        return out;
     }
 
     /** 0 for Kanto; 1, 2 or 3 for the screens of Sevii Islands 1-3, 4-5 and 6-7. */
@@ -185,6 +213,12 @@ final class KantoMap {
             }
         }
         return new GameInfo.Icon(16, 16, List.of(argb));
+    }
+
+    private static boolean colours(byte[] rom, int at, int count) {
+        if (at < 0 || at + 2 * count > rom.length) return false;
+        for (int i = 0; i < count; ++i) if ((u16(rom, at + 2 * i) & 0x8000) != 0) return false;
+        return true;
     }
 
     private static boolean compressed(byte[] rom, int at, int least, int most) {

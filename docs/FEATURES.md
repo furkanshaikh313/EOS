@@ -34,7 +34,7 @@
 - Collapsible controls, upright and sideways
 
 **Game info**
-- In the monster-collecting series on Game Boy and Color (generations 1 and 2), GBA (generation 3, and hacks that keep its layout) and DS (generations 4 and 5): a companion read live from the game
+- In the monster-collecting series on Game Boy and Color (generations 1 and 2), GBA (generation 3, and fan-made games built on FireRed, LeafGreen or Emerald, such as Unbound: their own map, species, sprites, items and moves are read from the game file and kept, so nothing is set up by hand) and DS (generations 4 and 5): a companion read live from the game
 - Upright, it docks between the game and the controller and refreshes about once a second as you play; the **EOS** button (in place of Mic on DS) hides or shows it. On DS it stands in for the bottom screen: the button reads **Game** while it is open, and the real bottom screen comes back by itself for a battle and gives way again afterwards. Sideways, with an imported skin, or from Game info in the pause menu, it fills the screen while the game is paused
 - A header with where you are, your money and play time, and tabs:
   - Home: the team, the region map and the trainer card at a glance

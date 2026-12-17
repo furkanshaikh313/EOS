@@ -59,6 +59,16 @@ public final class LibraryActivity extends Activity {
     private static final long IMAGE_LIMIT = 12L * 1024 * 1024;
     private static final ExecutorService STORAGE = Executors.newSingleThreadExecutor();
     private static final ExecutorService ARTWORK = Executors.newFixedThreadPool(2);
+    /** Prepares games' data packs one at a time, behind everything else, so their screens are ready on first play. */
+    private static final ExecutorService PACKS = Executors.newSingleThreadExecutor(work -> {
+        Thread thread = new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            work.run();
+        }, "game-data");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static final java.util.Set<String> PREPARED = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private GameStore store;
     private TextView heading, empty, progress;
     private GameAdapter adapter;
@@ -247,6 +257,22 @@ public final class LibraryActivity extends Activity {
         games = store.games();
         applyFilter();
         updateShortcuts();
+        preparePacks();
+    }
+
+    /** Works out each new game's data from its files now, rather than when it is first played. */
+    private void preparePacks() {
+        for (GameStore.Game game : games) {
+            if (!PREPARED.add(game.id())) continue;
+            File rom = store.rom(game), pack = store.pack(game);
+            PACKS.execute(() -> {
+                try {
+                    GamePacks.prepare(game.console(), rom, pack);
+                } catch (RuntimeException | OutOfMemoryError error) {
+                    Logs.w("Could not prepare a game's data", error);
+                }
+            });
+        }
     }
 
     private void updateShortcuts() {

@@ -111,6 +111,8 @@ final class GameStore extends SQLiteOpenHelper {
     /** The 3DS core keeps every game's saves here in its own layout, as a 3DS does on its SD card. */
     File threeDsDirectory() { return directory("threeds"); }
     File saveDirectory(Game game) { return directory("saves/" + game.id()); }
+    /** What EOS worked out from the game's own files, kept so it is not worked out again ({@link GamePack}). */
+    File pack(Game game) { return new File(directory("packs"), game.id() + ".pack"); }
     File battery(Game game) { return new File(saveDirectory(game), "battery.sav"); }
     File clock(Game game) { return new File(saveDirectory(game), "clock.rtc"); }
     File state(Game game, String slot) { return new File(saveDirectory(game), game.console().core + "-" + slot + ".state"); }
@@ -167,6 +169,8 @@ final class GameStore extends SQLiteOpenHelper {
     void remove(Game game) {
         getWritableDatabase().delete("games", "id = ?", new String[]{game.id()});
         if (!rom(game).delete() && rom(game).exists()) Logs.w("Could not remove ROM " + game.id());
+        if (!pack(game).delete() && pack(game).exists()) Logs.w("Could not remove the data pack of " + game.id());
+        new File(pack(game).getPath() + ".lock").delete();
     }
 
     record ImportResult(int added, int duplicates, List<String> errors) {}

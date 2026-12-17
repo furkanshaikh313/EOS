@@ -124,7 +124,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         speed = playback.getFloat("speed-" + game.console().name(), 3);
         inputManager = getSystemService(InputManager.class);
         if (inputManager != null) inputManager.registerInputDeviceListener(this, null);
-        info = GameInfo.detect(game.console(), store.rom(game));
+        info = GameInfo.detect(game.console(), store.rom(game), store.pack(game));
         build();
         hideBars(this, getResources().getConfiguration());
         loadCollapsed(getResources().getConfiguration());

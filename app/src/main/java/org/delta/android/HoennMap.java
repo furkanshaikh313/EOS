@@ -12,7 +12,8 @@ import java.util.List;
  * like the names; the art is the pair of compressed blocks shortly before it (the tiles, then the 64x64
  * tile map), the palette just before those, and the player icons beside them (after the tile map in
  * Emerald, before the palette in Ruby and Sapphire). Each piece is checked before it is used, so a ROM laid
- * out otherwise gets no map rather than a wrong one. Checked against pret's own copies of the art; not yet
+ * out otherwise gets no map rather than a wrong one. Emerald and games built on it are read from where the
+ * game's own code points instead ({@link #from}). Checked against pret's own copies of the art; not yet
  * against a cartridge. EOS ships none of this art.
  */
 final class HoennMap {
@@ -27,18 +28,74 @@ final class HoennMap {
     /** Map types (constants/map_types.h) whose own size says nothing about where they are on the map. */
     private static final int UNDERGROUND = 4, INDOOR = 8, SECRET_BASE = 9;
 
-    private final int[] palette = new int[COLOURS];
+    private final int[] palette;
     private final byte[] tiles, map, sections;
     private final GameInfo.Icon brendan, may;
     private int[] drawn, crop;
 
     private HoennMap(byte[] rom, int palette, byte[] tiles, byte[] map, byte[] sections, GameInfo.Icon brendan, GameInfo.Icon may) {
-        for (int i = 0; i < COLOURS; ++i) this.palette[i] = colour(u16(rom, palette + 2 * i));
+        this(colours(rom, palette), tiles, map, sections, brendan, may);
+    }
+
+    private HoennMap(int[] palette, byte[] tiles, byte[] map, byte[] sections, GameInfo.Icon brendan, GameInfo.Icon may) {
+        this.palette = palette;
         this.tiles = tiles;
         this.map = map;
         this.sections = sections;
         this.brendan = brendan;
         this.may = may;
+    }
+
+    private static int[] colours(byte[] rom, int at) {
+        int[] out = new int[COLOURS];
+        for (int i = 0; i < COLOURS; ++i) out[i] = colour(u16(rom, at + 2 * i));
+        return out;
+    }
+
+    /**
+     * The map from its pieces' file offsets, as the game's own code points to them ({@link Gen3Data}): the
+     * palette, the tiles and the 64x64 tile map (both LZ77-compressed), the section table of [count]
+     * entries, and each player's icon (a palette, then 16x16 tiles). Null when a needed piece is missing
+     * or does not check out; the icons may be missing.
+     */
+    static HoennMap from(byte[] rom, int palette, int tilesAt, int mapAt, int entries, int count,
+                         int heroPalette, int heroTiles, int heroinePalette, int heroineTiles) {
+        try {
+            if (palette < 0 || tilesAt < 0 || mapAt < 0 || entries < 0 || entries + 8 * count > rom.length) return null;
+            if (!colours(rom, palette, COLOURS) || !compressed(rom, tilesAt, 0x40, 0x10000)
+                    || !compressed(rom, mapAt, MAP_TILES * MAP_TILES, MAP_TILES * MAP_TILES)) return null;
+            int[] end = new int[1];
+            byte[] tiles = lz(rom, tilesAt, end), map = lz(rom, mapAt, end);
+            if (tiles == null || map == null || !fits(map, tiles.length / TILE_BYTES)) return null;
+            byte[] sections = java.util.Arrays.copyOfRange(rom, entries, entries + 8 * count);
+            GameInfo.Icon hero = heroPalette >= 0 && heroTiles >= 0 && colours(rom, heroPalette, 16) ? head(rom, heroTiles, heroPalette) : null;
+            GameInfo.Icon heroine = heroinePalette >= 0 && heroineTiles >= 0 && colours(rom, heroinePalette, 16)
+                    ? head(rom, heroineTiles, heroinePalette) : null;
+            return new HoennMap(rom, palette, tiles, map, sections, hero, heroine);
+        } catch (RuntimeException error) {
+            Logs.w("The region map data did not decode", error);
+            return null;
+        }
+    }
+
+    void save(GamePack pack) {
+        pack.putText("map.txt", new String[] {"hoenn"});
+        pack.putInts("map-palette.i32", palette);
+        pack.put("map-tiles.bin", tiles);
+        pack.put("map-tilemap.bin", map);
+        pack.put("map-sections.bin", sections);
+        pack.putIcons("map-players.i32", java.util.Arrays.asList(brendan, may));
+    }
+
+    static HoennMap load(GamePack pack) {
+        String[] kind = pack.text("map.txt");
+        if (kind == null || !"hoenn".equals(kind[0])) return null;
+        int[] palette = pack.ints("map-palette.i32");
+        byte[] tiles = pack.bytes("map-tiles.bin"), map = pack.bytes("map-tilemap.bin"), sections = pack.bytes("map-sections.bin");
+        if (palette == null || tiles == null || map == null || sections == null) return null;
+        List<GameInfo.Icon> players = pack.icons("map-players.i32");
+        return new HoennMap(palette, tiles, map, sections, players != null && players.size() > 0 ? players.get(0) : null,
+                players != null && players.size() > 1 ? players.get(1) : null);
     }
 
     /** The map in [rom] whose section table starts at [entries], or null when its art is not found. */
