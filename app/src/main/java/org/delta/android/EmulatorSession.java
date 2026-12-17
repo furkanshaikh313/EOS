@@ -105,6 +105,9 @@ final class EmulatorSession {
     private static final String LINK_CORE = "gpsp";
     private final File linkCoreFile;
     private LinkSession link;
+    // Fast forward while linked stops at twice normal speed. The friends' games keep normal speed, and
+    // gpSP holds only a short queue of their packets, so a much faster game would outrun it.
+    private static final float LINK_MAX_SPEED = 2;
     private volatile boolean linkCore;
     private final LinkSession.Core linkBridge = new LinkSession.Core() {
         @Override public void start(int player) { linkStart(player); }
@@ -156,15 +159,21 @@ final class EmulatorSession {
                 LinkSession.Game identity = new LinkSession.Game(info[0], info[1], protocol, romCrc(), label, "EOS player");
                 link = host == null ? LinkSession.host(identity, onMain)
                         : LinkSession.join(new InetSocketAddress(host, port), identity, onMain);
-                if (host == null) {
+                android.net.wifi.WifiManager wifi = context.getApplicationContext().getSystemService(android.net.wifi.WifiManager.class);
+                if (wifi != null) {
+                    // To save power, phones hold back small Wi-Fi packets, often by a tenth of a second or
+                    // more, and a battle is made of many small exchanges.
+                    android.net.wifi.WifiManager.WifiLock quick = wifi.createWifiLock(quickWifi(), "eos-link");
+                    quick.setReferenceCounted(false);
+                    quick.acquire();
+                    link.onClose(quick::release);
+                }
+                if (host == null && wifi != null) {
                     // Friends ask the network who hosts; many phones drop such questions without this.
-                    android.net.wifi.WifiManager wifi = context.getApplicationContext().getSystemService(android.net.wifi.WifiManager.class);
-                    if (wifi != null) {
-                        android.net.wifi.WifiManager.MulticastLock lock = wifi.createMulticastLock("eos-link-host");
-                        lock.setReferenceCounted(false);
-                        lock.acquire();
-                        link.onClose(lock::release);
-                    }
+                    android.net.wifi.WifiManager.MulticastLock lock = wifi.createMulticastLock("eos-link-host");
+                    lock.setReferenceCounted(false);
+                    lock.acquire();
+                    link.onClose(lock::release);
                 }
                 Logs.i("Link: " + (host == null ? "hosting on port " + link.port() : "joining a friend") + " with "
                         + info[0] + " " + info[1] + ", " + protocol);
@@ -194,6 +203,12 @@ final class EmulatorSession {
         } catch (IOException error) {
             return 0;
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int quickWifi() {
+        return android.os.Build.VERSION.SDK_INT >= 29 ? android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                : android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF;
     }
 
     /** Leaves the link and goes back to the usual core, from the in-game save. */
@@ -297,7 +312,10 @@ final class EmulatorSession {
     private boolean batteryRejected;
 
     void input(Input input) { this.input = input; }
-    void fast(boolean enabled) { fast = enabled; }
+    void fast(boolean enabled) {
+        fast = enabled;
+        if (enabled && linkCore && speed > LINK_MAX_SPEED) tell("Fast forward goes up to 2x while linked.");
+    }
     void speed(float multiple) { speed = multiple; }
 
     void foreground(boolean visible) {
@@ -463,13 +481,14 @@ final class EmulatorSession {
         try {
             Input controls = input;
             if ((controls.buttons() & (1 << PlayerView.L2)) == 0) stopMicrophone();
-            // The other phones run at normal speed; a faster game would lose them.
-            boolean accelerated = fast && !linkCore;
+            boolean accelerated = fast;
+            float rate = linkCore ? Math.min(speed, LINK_MAX_SPEED) : speed;
+            if (linkCore) linkPace(!accelerated);
             if (link != null) link.pump(linkBridge);
             if (accelerated || muted) stopAudio();
             int steps = frames;
             if (accelerated) {
-                owedSteps += frames * (double) speed;
+                owedSteps += frames * (double) rate;
                 steps = (int) owedSteps;
                 owedSteps -= steps;
             }
@@ -487,8 +506,10 @@ final class EmulatorSession {
                 if (link != null) link.pump(linkBridge);
                 if (last) break;
             }
-            if (accelerated) logSpeed(done);
+            if (accelerated) logSpeed(done, rate);
             else fastSince = 0;
+            if (link != null) logLinkWaits(System.nanoTime());
+            else linkWaitsLogged = 0;
             hasPlayed = true;
             dirty = true;
             long now = System.nanoTime();
@@ -503,7 +524,24 @@ final class EmulatorSession {
     }
 
     /** Every five seconds, how fast the game really runs: a phone can be too slow for the chosen speed. */
-    private void logSpeed(int steps) {
+    private long linkWaitsLogged;
+
+    /** Every ten seconds while linked, how often the game waited for friends: a slow link shows here. */
+    private void logLinkWaits(long now) {
+        if (linkWaitsLogged == 0) {
+            linkWaitsLogged = now;
+            linkWaits();
+            return;
+        }
+        if (now - linkWaitsLogged < TimeUnit.SECONDS.toNanos(10)) return;
+        linkWaitsLogged = now;
+        int[] counts = linkWaits();
+        if (counts != null && counts[0] > 0) {
+            Logs.i("Link: the game waited for friends in " + counts[1] + " of " + counts[0] + " frames");
+        }
+    }
+
+    private void logSpeed(int steps, float rate) {
         long now = System.nanoTime();
         if (fastSince == 0) {
             fastSince = now;
@@ -513,7 +551,7 @@ final class EmulatorSession {
         fastSteps += steps;
         double seconds = (now - fastSince) / 1e9;
         if (seconds < 5) return;
-        Logs.i(String.format(java.util.Locale.ROOT, "Fast forward: chosen %.1fx, reached %.1fx", speed, fastSteps / seconds / fps));
+        Logs.i(String.format(java.util.Locale.ROOT, "Fast forward: chosen %.1fx, reached %.1fx", rate, fastSteps / seconds / fps));
         fastSince = now;
         fastSteps = 0;
     }
@@ -782,6 +820,8 @@ final class EmulatorSession {
     private native boolean linkJoined(int player);
     private native void linkLeft(int player);
     private native void linkStop();
+    private native void linkPace(boolean on);
+    private native int[] linkWaits();
     private native void linkReceive(byte[] data, int player);
     private native byte[] linkTake();
 }

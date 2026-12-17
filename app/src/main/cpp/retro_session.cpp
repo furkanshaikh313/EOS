@@ -12,6 +12,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 #include "libretro.h"
 
@@ -73,6 +74,13 @@ struct Session {
     jobject stepObject = nullptr;
     jmethodID linkPollMethod = nullptr;
     std::chrono::steady_clock::time_point lastPoll{};
+    // While the game waits for a friend, inside one frame: see linkPoll.
+    bool linkPacing = true;
+    std::chrono::steady_clock::time_point stepStart{}, firstWaitPoll{};
+    int waitPolls = 0;
+    // Frames run while linked, and of those, frames in which the game waited for a friend.
+    int linkFrames = 0, linkWaitFrames = 0;
+    bool waitedThisFrame = false;
 
 #define RETRO_FUNCTIONS(X) \
     X(retro_api_version) X(retro_init) X(retro_deinit) X(retro_get_system_info) \
@@ -513,13 +521,32 @@ void linkSend(int, const void* buf, size_t len, uint16_t client_id) {
     s.outbox.insert(s.outbox.end(), bytes, bytes + len);
 }
 
-// The GBA wireless adapter waits for answers inside a frame and asks for news about every
-// quarter of an emulated millisecond. Java's network is read at most once a real millisecond.
+// The GBA wireless adapter waits for answers inside a frame and asks for news every 4096 emulated
+// cycles, about a quarter of an emulated millisecond. A phone emulates a whole frame in a few real
+// milliseconds and then idles until the next, so an answer that comes a moment later was only seen
+// a frame later, and every exchange of a battle cost whole frames. At normal speed the wait now runs
+// at the pace of real time for most of the frame, so such an answer ends it within the same frame.
+// Past that, and in fast forward, Java's network is read at most once a real millisecond.
+constexpr auto waitPollStep = std::chrono::microseconds(244);
+constexpr auto pacedPartOfFrame = std::chrono::milliseconds(9);
+
 void linkPoll() {
     auto& s = *current;
     if (!s.linked || !s.stepEnv || !s.linkPollMethod) return;
-    const auto now = std::chrono::steady_clock::now();
-    if (now - s.lastPoll < std::chrono::milliseconds(1)) return;
+    s.waitedThisFrame = true;
+    auto now = std::chrono::steady_clock::now();
+    const auto pacedUntil = s.stepStart + pacedPartOfFrame;
+    if (s.linkPacing && now < pacedUntil) {
+        if (s.waitPolls == 0) s.firstWaitPoll = now;
+        const auto target = std::min(s.firstWaitPoll + waitPollStep * s.waitPolls, pacedUntil);
+        ++s.waitPolls;
+        if (target > now) {
+            std::this_thread::sleep_until(target);
+            now = std::chrono::steady_clock::now();
+        }
+    } else if (now - s.lastPoll < std::chrono::milliseconds(1)) {
+        return;
+    }
     s.lastPoll = now;
     s.stepEnv->CallVoidMethod(s.stepObject, s.linkPollMethod);
     if (s.stepEnv->ExceptionCheck()) s.stepEnv->ExceptionClear();
@@ -604,8 +631,15 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_SESSION(step)(
     if (s.frameTime.callback) s.frameTime.callback(s.frameTime.reference);
     s.stepEnv = env;
     s.stepObject = object;
+    s.stepStart = std::chrono::steady_clock::now();
+    s.waitPolls = 0;
+    s.waitedThisFrame = false;
     if (s.linked && s.netpacket.poll) s.netpacket.poll();
     s.retro_run();
+    if (s.linked) {
+        ++s.linkFrames;
+        if (s.waitedThisFrame) ++s.linkWaitFrames;
+    }
     s.stepEnv = nullptr;
     s.stepObject = nullptr;
     if (env->ExceptionCheck()) return false;
@@ -759,6 +793,21 @@ extern "C" JNIEXPORT jboolean JNICALL JNI_SESSION(linkJoined)(JNIEnv*, jobject, 
 extern "C" JNIEXPORT void JNICALL JNI_SESSION(linkLeft)(JNIEnv*, jobject, jint player) {
     auto& s = *current;
     if (s.linked && s.netpacket.disconnected) s.netpacket.disconnected(static_cast<uint16_t>(player));
+}
+
+// How many frames ran while linked, and how many of them waited for a friend, since last asked.
+extern "C" JNIEXPORT jintArray JNICALL JNI_SESSION(linkWaits)(JNIEnv* env, jobject) {
+    if (!current) return nullptr;
+    const jint counts[2] = {current->linkFrames, current->linkWaitFrames};
+    current->linkFrames = current->linkWaitFrames = 0;
+    auto result = env->NewIntArray(2);
+    if (result) env->SetIntArrayRegion(result, 0, 2, counts);
+    return result;
+}
+
+// Off in fast forward, where the game should not wait for real time.
+extern "C" JNIEXPORT void JNICALL JNI_SESSION(linkPace)(JNIEnv*, jobject, jboolean on) {
+    if (current) current->linkPacing = on;
 }
 
 extern "C" JNIEXPORT void JNICALL JNI_SESSION(linkStop)(JNIEnv*, jobject) {

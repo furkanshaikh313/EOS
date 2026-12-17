@@ -153,6 +153,14 @@ A player's own Black 2 then gave the sequels their region map and badges, which 
 - Both sides check that the other runs gpSP with the same packet protocol, and EOS says what to change when not: another core, another gpSP, a netplay password, an old RetroArch.
 - Checked against RetroArch 1.22.2 for Windows on this PC, both ways, with Emerald. **Not checked:** a battle or trade, real Wi-Fi, RetroArch on iPhone.
 
+### 31. Faster link battles, and fast forward while linked (17 Dec)
+
+- A battle with RetroArch felt slow. gpSP's wireless adapter waits for a friend's answer inside a frame, but a phone emulates a frame in a few milliseconds and then idles, so an answer arriving a moment later was only seen a frame later, and every exchange cost whole frames. Now, at normal speed, that wait runs at the pace of real time for the first 9 ms of the frame, so an answer within that time ends it in the same frame. Ruby and Sapphire's cable does not wait this way and is unchanged.
+- Fast forward works while linked, up to 2x. gpSP keeps only a short queue of a friend's packets, and the friend's game runs at normal speed, so a much faster game would outrun it. The wait above is off in fast forward.
+- While linked, EOS keeps the phone's Wi-Fi in low-latency mode. To save power, phones otherwise hold back small packets, often by a tenth of a second or more, and a battle is many small exchanges.
+- The log now says, every ten seconds while linked, in how many frames the game waited for friends, and every thirty seconds the round trip to each friend. A paused game does not answer, so pausing shows up as a long round trip.
+- Checked against RetroArch on this PC, both ways, and EOS with EOS on two virtual phones, both ways: linking, fast forward at 2x on both for half a minute with no drop, a friend leaving. The round trip between the two virtual phones was 18 to 53 ms on average, about 100 ms at worst. **Not checked:** whether a real battle is now faster, which needs a game in the Union Room on both sides, and the Wi-Fi mode, which a virtual phone does not have.
+
 ## Lessons
 
 - Test what the player experiences: measure the sound, look at the screen.

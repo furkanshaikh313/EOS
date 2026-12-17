@@ -679,7 +679,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
                         + "Ruby, Sapphire, Emerald, FireRed or LeafGreen, and EOS or RetroArch with the gpSP core, "
                         + "on iPhone, Android or a computer.\n\n"
                         + (session.onLinkCore() ? "" : "Save in the game first: linking restarts the game from its in-game save. ")
-                        + "Save states and fast forward are off while linked.\n\n"
+                        + "Save states are off while linked, and fast forward goes up to 2x.\n\n"
                         + "One phone hosts and the others join it. To join RetroArch, your friend starts the game "
                         + "with gpSP and picks Netplay, Host.")
                 .setNegativeButton("Back", (d, w) -> showPauseItems())

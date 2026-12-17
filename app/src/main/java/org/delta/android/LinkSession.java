@@ -91,6 +91,9 @@ final class LinkSession {
         int queued, player = -1, stage = WAIT_HEADER, protocol;
         boolean closing, playing;
         String nick = "";
+        // Round trips to this peer, for the log: when the last ping went out, and the times since logged.
+        long pingSent, pingTotal, pingWorst;
+        int pings;
         Peer(SocketChannel channel) { this.channel = channel; }
     }
 
@@ -114,7 +117,8 @@ final class LinkSession {
     private boolean started, ended;
     private Thread answerer;
     private DatagramSocket answerSocket;
-    private Runnable onClose;
+    private final List<Runnable> onClose = new ArrayList<>();
+    private long lastPing;
     private boolean inside;
 
     private LinkSession(boolean hosting, Game game, Listener listener) {
@@ -156,7 +160,7 @@ final class LinkSession {
     }
 
     /** Runs [action] once when the link closes, such as letting go of the Wi-Fi multicast lock. */
-    void onClose(Runnable action) { onClose = action; }
+    void onClose(Runnable action) { onClose.add(action); }
 
     boolean hosting() { return hosting; }
     int port() { return server == null ? 0 : server.socket().getLocalPort(); }
@@ -193,6 +197,33 @@ final class LinkSession {
             if (peer == connecting) continue;
             if (read(core, peer)) write(core, peer);
         }
+        ping(core);
+    }
+
+    /** Every five seconds, asks each linked player for an answer, so the log shows how slow the network is. */
+    private void ping(Core core) {
+        long now = System.nanoTime();
+        if (now - lastPing < 5_000_000_000L) return;
+        lastPing = now;
+        for (Peer peer : peers) {
+            if (peer == null || peer.closing || peer.stage != READY || !peer.playing || peer.pingSent != 0) continue;
+            peer.pingSent = now;
+            command(peer, PING_REQUEST, new byte[0]);
+            write(core, peer);
+        }
+    }
+
+    private void pinged(Peer peer) {
+        if (peer.pingSent == 0) return;
+        long millis = (System.nanoTime() - peer.pingSent) / 1_000_000;
+        peer.pingSent = 0;
+        peer.pingTotal += millis;
+        peer.pingWorst = Math.max(peer.pingWorst, millis);
+        if (++peer.pings < 6) return;
+        Logs.i("Link: round trip to " + (peer.nick.isEmpty() ? "the host" : peer.nick) + " " + peer.pingTotal / peer.pings
+                + " ms on average, " + peer.pingWorst + " ms at worst");
+        peer.pingTotal = peer.pingWorst = 0;
+        peer.pings = 0;
     }
 
     /**
@@ -230,9 +261,9 @@ final class LinkSession {
         waiting.clear();
         connecting = null;
         if (server != null) quietly(server);
-        Runnable action = onClose;
-        onClose = null;
-        if (action != null) action.run();
+        List<Runnable> actions = new ArrayList<>(onClose);
+        onClose.clear();
+        for (Runnable action : actions) action.run();
     }
 
     private List<Peer> allPeers() {
@@ -428,7 +459,11 @@ final class LinkSession {
                 command(peer, PING_RESPONSE, new byte[0]);
                 return;
             }
-            case PING_RESPONSE, ALLOW_PAUSING, LATENCY_FRAMES -> { return; }
+            case PING_RESPONSE -> {
+                pinged(peer);
+                return;
+            }
+            case ALLOW_PAUSING, LATENCY_FRAMES -> { return; }
             default -> { }
         }
         if (peer.stage == WAIT_NICK) {

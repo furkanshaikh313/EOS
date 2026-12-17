@@ -79,6 +79,8 @@ Audio: game peak 16785, speed 99%, dropouts 2, played 163400, media volume 5/15,
 | Companion in Black 2 | Only on a PC, without a save: icons, names, guide teams, badges and map points |
 | Link play | Only the connection, on a PC with a made-up core: joining, refusing, passing packets on, leaving. Not in a game or on phones |
 | Link with RetroArch | RetroArch 1.22.2 for Windows with gpSP and Emerald, against EOS on the virtual phone: RetroArch hosting and EOS joining, EOS hosting and RetroArch joining (both reach "joined as player 2"), and each answering the other's question for hosts on the network. Not a battle or trade, not across real Wi-Fi, not RetroArch on iPhone |
+| Fast forward while linked | Against RetroArch on this PC, EOS joining and EOS hosting: fast forward reaches 2x and the link holds for half a minute; RetroArch leaving is noticed. Whether real battles got faster is not checked |
+| EOS with EOS | Two virtual phones on this PC, each hosting once: linking, fast forward at 2x on both, the round-trip log (18 to 53 ms), a friend stopping. Not a battle or trade, not real Wi-Fi |
 | 3DS imports | Zips: good, repeated, 367 MB, damaged, cut short, locked, `.cia`, no game; an encrypted game gives a warning |
 | 3DS saves in a backup | Made-up save files: both conflict choices, and a restore after deleting everything. A backup without 3DS data also restores every save |
 | 1.5 next to 1.4.5 | Same picture and controls on the seven older systems upright, and the same controls on DS, SNES, GBA, N64 and Game Boy sideways |
