@@ -11,8 +11,8 @@ android {
         applicationId 'org.delta.android'
         minSdk 26
         targetSdk 36
-        versionCode 11
-        versionName '2.0'
+        versionCode 12
+        versionName '2.1'
         manifestPlaceholders = [appLabel: '@string/app_name']
         ndk {
             abiFilters 'arm64-v8a', 'x86_64'

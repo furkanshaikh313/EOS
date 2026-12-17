@@ -72,6 +72,36 @@ final class GamePack {
         return lines;
     }
 
+    /** A list of byte arrays (such as the files of an archive): their count, each one's length (-1 for none), then each. */
+    void putFiles(String name, byte[][] files) {
+        if (files == null) return;
+        int size = 4 + 4 * files.length;
+        for (byte[] file : files) size += file == null ? 0 : file.length;
+        ByteBuffer out = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
+        out.putInt(files.length);
+        for (byte[] file : files) out.putInt(file == null ? -1 : file.length);
+        for (byte[] file : files) if (file != null) out.put(file);
+        put(name, out.array());
+    }
+
+    byte[][] files(String name) {
+        byte[] data = entries.get(name);
+        if (data == null || data.length < 4) return null;
+        ByteBuffer in = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+        int count = in.getInt();
+        if (count < 0 || 4L + 4L * count > data.length) return null;
+        int[] lengths = new int[count];
+        for (int i = 0; i < count; ++i) lengths[i] = in.getInt();
+        byte[][] out = new byte[count][];
+        for (int i = 0; i < count; ++i) {
+            if (lengths[i] < 0) continue;
+            if (lengths[i] > in.remaining()) return null;
+            out[i] = new byte[lengths[i]];
+            in.get(out[i]);
+        }
+        return out;
+    }
+
     void putInts(String name, int[] values) {
         if (values == null) return;
         ByteBuffer out = ByteBuffer.allocate(4 * values.length).order(ByteOrder.LITTLE_ENDIAN);
@@ -169,6 +199,20 @@ final class GamePack {
             return null;
         }
         return format.equals(pack.format()) ? pack : null;
+    }
+
+    /** Whether [file] holds a pack [format] built, reading only its format line. */
+    static boolean current(File file, String format) {
+        if (!file.isFile()) return false;
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(file)) {
+            ZipEntry entry = zip.getEntry(FORMAT);
+            if (entry == null) return false;
+            try (InputStream in = zip.getInputStream(entry)) {
+                return format.equals(new String(readAll(in), StandardCharsets.UTF_8));
+            }
+        } catch (IOException | RuntimeException error) {
+            return false;
+        }
     }
 
     private static byte[] readAll(InputStream in) throws IOException {

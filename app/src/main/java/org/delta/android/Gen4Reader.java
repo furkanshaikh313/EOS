@@ -23,6 +23,12 @@ import java.util.Map;
  * only the few files needed, never the whole ROM. Platinum is checked against a real cartridge and
  * save; the other games' offsets are from those sources alone, and each read is checked, so a wrong
  * guess shows nothing rather than nonsense.
+ *
+ * What is read from the cartridge is kept in the game's data pack ({@link GamePack}), built once, in
+ * the background, usually by the library before the game is first played. Fan-made games keep the files
+ * of the game they are built on, but may rename things and add species: the tables are found by their
+ * content, else by where they sit in the base game's message archive, and the number of species is the
+ * game's own (where its "Egg" is).
  */
 final class Gen4Reader extends GameInfo {
     private static final long RAM = 0x02000000L;
@@ -67,7 +73,10 @@ final class Gen4Reader extends GameInfo {
      */
     private record Layout(int party, int trainer, int bag, PocketPlace[] pockets, int dex, int location, int[] storage,
                           int boxData, int boxStride, int boxNames, int battleOverlay, int badgeTotal, int flags,
-                          BossPlace[] bosses) {}
+                          BossPlace[] bosses, int[] messages) {}
+
+    /** Where the base games keep each table in their message archive: items, species, places, trainer classes, moves, trainers. */
+    private static final int ITEM_NAMES = 0, SPECIES_NAMES = 1, PLACE_NAMES = 2, CLASS_NAMES = 3, MOVE_NAMES = 4, TRAINER_NAMES = 5;
 
     /**
      * A boss: its title, its trainer number in the trainer data, the class it must have there (null for
@@ -112,12 +121,15 @@ final class Gen4Reader extends GameInfo {
             new BossPlace("Final challenge", 260, null, -1, -1, TRAINER_FLAGS + 260, false)};
 
     private static final Layout DIAMOND_PEARL = new Layout(0x90, 0x64, 0x624, SINNOH_BAG, 0x12DC, 0x1238,
-            new int[] {0xC100}, 4, BOX_SLOTS * BOXED_SIZE, 0x11EE4, 11, 8, 0xFDC, DIAMOND_PEARL_BOSSES);
+            new int[] {0xC100}, 4, BOX_SLOTS * BOXED_SIZE, 0x11EE4, 11, 8, 0xFDC, DIAMOND_PEARL_BOSSES,
+            new int[] {344, 362, 382, 560, 588, 559});
     private static final Layout PLATINUM = new Layout(0x98, 0x68, 0x630, SINNOH_BAG, 0x1328, 0x1280,
-            new int[] {0xCF2C}, 4, BOX_SLOTS * BOXED_SIZE, 0x11EE4, 16, 8, 0xFEC, PLATINUM_BOSSES);
+            new int[] {0xCF2C}, 4, BOX_SLOTS * BOXED_SIZE, 0x11EE4, 16, 8, 0xFEC, PLATINUM_BOSSES,
+            new int[] {392, 412, 433, 619, 647, 618});
     // In the save file the storage block is moved to the next 0x100; in RAM it may follow straight on.
     private static final Layout HEARTGOLD_SOULSILVER = new Layout(0x90, 0x64, 0x644, JOHTO_BAG, 0x12B8, 0x1234,
-            new int[] {0xF628, 0xF700}, 0, 0x1000, 0x12008, 12, 16, 0x10C4, HEARTGOLD_SOULSILVER_BOSSES);
+            new int[] {0xF628, 0xF700}, 0, 0x1000, 0x12008, 12, 16, 0x10C4, HEARTGOLD_SOULSILVER_BOSSES,
+            new int[] {222, 237, 279, 730, 750, 729});
     private static final String[] TRAINERS = {"poketool/trainer/trdata.narc", "a/0/5/5"};
     private static final String[] TRAINER_TEAMS = {"poketool/trainer/trpoke.narc", "a/0/5/6"};
     private static final String[] LEARNSETS = {"poketool/personal/wotbl.narc", "a/0/3/3"};
@@ -137,11 +149,16 @@ final class Gen4Reader extends GameInfo {
     private final Map<Long, Member> known = new HashMap<>();
     private long lastRead;
 
-    private final File rom;
+    /** Changes whenever what is read changes, so packs built before are built again. */
+    static final String FORMAT = "gen4 v1";
+
+    private final File rom, packFile;
     private final Layout layout;
     private final boolean platinum;
     private long party = -1;
-    private boolean loaded;
+    private boolean loaded, building;
+    /** The game's own number of species, and its egg; the save's dex keeps the base game's. */
+    private int speciesCount = SPECIES_COUNT, eggSpecies = SPECIES_EGG;
     private String[] species, moves, places, items;
     /** Per map: the byte that names its location, from the map header table in the ARM9 program. */
     private byte[] mapLabels;
@@ -152,6 +169,15 @@ final class Gen4Reader extends GameInfo {
     private List<Icon> badgeArt;
     private SinnohMap regionMap;
     private JohtoMap phoneMap;
+    /** The archives the map is drawn from, and in HeartGold and SoulSilver where each map sits on it. */
+    private byte[][] mapGraphics, mapMatrices;
+    private JohtoMap.Place[] johtoPlaces;
+    /** Each boss's trainer header and team, as in the trainer archives, and its name; and every species' learnset. */
+    private byte[][] bossHeaders, bossTeams, learnsets;
+    private String[] bossNames;
+    private final List<String> notes = new ArrayList<>();
+    /** The trainers' names where the base game keeps them, for a fan-made game that added trainers. */
+    private String[] trainerNames;
     /** Message tables of short names, one of which names each trainer; and the trainer classes. */
     private final List<String[]> nameTables = new ArrayList<>();
     private String[] classes;
@@ -169,8 +195,9 @@ final class Gen4Reader extends GameInfo {
     private long battlers = -1, lastScan;
     private int battlerSize, storage = -1;
 
-    private Gen4Reader(File rom, Layout layout) {
+    private Gen4Reader(File rom, File packFile, Layout layout) {
         this.rom = rom;
+        this.packFile = packFile;
         this.layout = layout;
         this.platinum = layout == PLATINUM;
     }
@@ -179,20 +206,20 @@ final class Gen4Reader extends GameInfo {
      * By the game code at 0x0C. English releases only: Japanese and Korean ones use other alphabets, and
      * the accented letters of the other European releases have not been checked.
      */
-    static GameInfo detect(byte[] header, File rom) {
+    static GameInfo detect(byte[] header, File rom, File packFile) {
         String family = ascii(header, 0x0C, 3);
         char region = (char) header[0x0F];
         if (region != 'E' && region != 'P') return null;
         return switch (family) {
-            case "ADA", "APA" -> new Gen4Reader(rom, DIAMOND_PEARL);
-            case "CPU" -> new Gen4Reader(rom, PLATINUM);
-            case "IPK", "IPG" -> new Gen4Reader(rom, HEARTGOLD_SOULSILVER);
+            case "ADA", "APA" -> new Gen4Reader(rom, packFile, DIAMOND_PEARL);
+            case "CPU" -> new Gen4Reader(rom, packFile, PLATINUM);
+            case "IPK", "IPG" -> new Gen4Reader(rom, packFile, HEARTGOLD_SOULSILVER);
             default -> null;
         };
     }
 
     @Override Team team(Memory memory) {
-        load();
+        if (!load()) return unreadable();
         if (party >= 0) {
             Team team = read(memory, party);
             long now = System.nanoTime();
@@ -413,43 +440,56 @@ final class Gen4Reader extends GameInfo {
      */
     private synchronized List<Boss> bosses() {
         if (bosses != null) return bosses;
-        load();
+        if (!load()) return List.of();
         bosses = List.of();
-        try (RandomAccessFile file = new RandomAccessFile(rom, "r")) {
-            Cartridge cart = new Cartridge(file);
-            byte[][] trainers = null, teams = null, learnsets = null;
-            for (int i = 0; i < TRAINERS.length && trainers == null; ++i) {
-                byte[][] headers = cart.narc(TRAINERS[i]), members = cart.narc(TRAINER_TEAMS[i]);
-                if (headers != null && members != null && headers.length == members.length) {
-                    trainers = headers;
-                    teams = members;
-                }
-            }
-            for (String path : LEARNSETS) {
-                byte[][] files = cart.narc(path);
-                if (files != null && files.length >= SPECIES_COUNT && files[1].length >= 2 && u16(files[1], 0) == (33 | 1 << 9)) {
-                    learnsets = files;
-                    break;
-                }
-            }
-            if (trainers == null || classes == null) return bosses;
-            String[] names = null;
-            for (String[] table : nameTables) if (table.length == trainers.length) names = table;
-            List<Boss> out = new ArrayList<>();
-            for (BossPlace place : layout.bosses) {
-                if (place.trainer >= trainers.length || trainers[place.trainer].length < 4) return bosses;
-                byte[] header = trainers[place.trainer];
-                if (place.kind != null && !place.kind.equals(name(classes, header[1] & 0xFF, null))) return bosses;
-                List<Member> team = trainerTeam(header, teams[place.trainer], learnsets);
-                if (team == null) return bosses;
-                out.add(new Boss(place.title, name(names, place.trainer, null),
-                        place.place >= 0 ? name(places, place.place, null) : null, team, false));
-            }
-            bosses = out;
-        } catch (IOException | RuntimeException error) {
-            Logs.w("Could not read the game's trainers", error);
+        if (bossHeaders == null || bossTeams == null || classes == null) return bosses;
+        List<Boss> out = new ArrayList<>();
+        for (int i = 0; i < layout.bosses.length; ++i) {
+            BossPlace place = layout.bosses[i];
+            byte[] header = i < bossHeaders.length ? bossHeaders[i] : null;
+            if (header == null || header.length < 4 || bossTeams[i] == null) return bosses;
+            if (place.kind != null && !place.kind.equals(name(classes, header[1] & 0xFF, null))) return bosses;
+            List<Member> team = trainerTeam(header, bossTeams[i], learnsets);
+            if (team == null) return bosses;
+            out.add(new Boss(place.title, bossNames == null || i >= bossNames.length ? null : bossNames[i],
+                    place.place >= 0 ? name(places, place.place, null) : null, team, false));
         }
+        bosses = out;
         return bosses;
+    }
+
+    /** The bosses' trainer headers, teams and names, and the learnsets that fill in moves a team leaves out. */
+    private void readBosses(Cartridge cart) throws IOException {
+        byte[][] trainers = null, teams = null;
+        for (int i = 0; i < TRAINERS.length && trainers == null; ++i) {
+            byte[][] headers = cart.narc(TRAINERS[i]), members = cart.narc(TRAINER_TEAMS[i]);
+            if (headers != null && members != null && headers.length == members.length) {
+                trainers = headers;
+                teams = members;
+            }
+        }
+        for (String path : LEARNSETS) {
+            byte[][] files = cart.narc(path);
+            if (files != null && files.length >= speciesCount && files[1].length >= 2 && u16(files[1], 0) == (33 | 1 << 9)) {
+                learnsets = files;
+                break;
+            }
+        }
+        if (trainers == null) return;
+        String[] names = null;
+        for (String[] table : nameTables) if (table.length == trainers.length) names = table;
+        if (names == null && trainerNames != null && trainerNames.length >= trainers.length) names = trainerNames;
+        int count = layout.bosses.length;
+        bossHeaders = new byte[count][];
+        bossTeams = new byte[count][];
+        bossNames = new String[count];
+        for (int i = 0; i < count; ++i) {
+            int trainer = layout.bosses[i].trainer;
+            if (trainer >= trainers.length) continue;
+            bossHeaders[i] = trainers[trainer];
+            bossTeams[i] = teams[trainer];
+            bossNames[i] = name(names, trainer, null);
+        }
     }
 
     private List<Member> trainerTeam(byte[] header, byte[] data, byte[][] learnsets) {
@@ -461,7 +501,7 @@ final class Gen4Reader extends GameInfo {
         List<Member> out = new ArrayList<>();
         for (int i = 0; i < count; ++i) {
             int at = i * stride, level = data[at + 2] & 0xFF, kind = u16(data, at + 4) & 0x3FF;
-            if (kind == 0 || kind >= SPECIES_COUNT || level < 1 || level > 100) return null;
+            if (kind == 0 || kind >= speciesCount || level < 1 || level > 100) return null;
             int[] chosen = new int[4];
             if (hasMoves) {
                 for (int m = 0; m < 4; ++m) chosen[m] = u16(data, at + 6 + (hasItem ? 2 : 0) + 2 * m);
@@ -520,8 +560,8 @@ final class Gen4Reader extends GameInfo {
     }
 
     @Override Icon speciesIcon(int national) {
-        load();
-        return national >= 1 && national < SPECIES_COUNT ? icon(national) : null;
+        if (!load()) return null;
+        return national >= 1 && national < speciesCount ? icon(national) : null;
     }
 
     /**
@@ -614,10 +654,10 @@ final class Gen4Reader extends GameInfo {
         return foes.isEmpty() ? null : new Battle(wild, foes);
     }
 
-    private static boolean isBattler(byte[] data, int off) {
+    private boolean isBattler(byte[] data, int off) {
         int kind = u16(data, off), level = data[off + BM_LEVEL] & 0xFF;
         long hp = u32(data, off + BM_HP), maxHp = u32(data, off + BM_MAX_HP);
-        if (kind == 0 || kind >= SPECIES_COUNT || level < 1 || level > 100 || maxHp == 0 || maxHp > 999 || hp > maxHp) {
+        if (kind == 0 || kind >= speciesCount || level < 1 || level > 100 || maxHp == 0 || maxHp > 999 || hp > maxHp) {
             return false;
         }
         for (int c = 0; c < 11; ++c) if (u16(data, off + BM_NAME + 2 * c) == 0xFFFF) return true;
@@ -716,7 +756,7 @@ final class Gen4Reader extends GameInfo {
         String order = ORDER[(int) (((personality & 0x3E000) >> 13) % 24)];
         int a = order.indexOf('A') * 32, b = order.indexOf('B') * 32, c = order.indexOf('C') * 32;
         int kind = u16(body, a);
-        if (kind == 0 || kind >= SPECIES_COUNT) return null;
+        if (kind == 0 || kind >= speciesCount) return null;
         boolean egg = (u32(body, b + 0x10) & 0x40000000L) != 0;
 
         List<Move> known = new ArrayList<>();
@@ -736,7 +776,7 @@ final class Gen4Reader extends GameInfo {
         List<String> types = egg || personal == null || personal[kind] == null ? List.of()
                 : types(TYPES, personal[kind][6] & 0xFF, personal[kind][7] & 0xFF);
         return new Member(nickname.isEmpty() ? kindName : nickname, kindName, level, hp, maxHp, egg,
-                status, known, gender, types, icon(egg ? SPECIES_EGG : kind));
+                status, known, gender, types, icon(egg ? eggSpecies : kind));
     }
 
     /** The games' own stream: each 16-bit word XORed with the high half of a linear generator. */
@@ -757,9 +797,44 @@ final class Gen4Reader extends GameInfo {
 
     // --- the player's cartridge: the DS file system, NARC archives and the encrypted message files ---
 
-    private synchronized void load() {
-        if (loaded) return;
-        loaded = true;
+    /**
+     * Whether the game's data is ready. Reads run on the emulator's worker, so the first call starts
+     * reading it on a thread of its own (from the pack, or building that), and until then the screens show
+     * what they show for an unreadable game.
+     */
+    private synchronized boolean load() {
+        if (loaded) return true;
+        if (!building) {
+            building = true;
+            Thread thread = new Thread(() -> {
+                GamePack pack = null;
+                try {
+                    pack = prepare();
+                } catch (RuntimeException | OutOfMemoryError error) {
+                    Logs.w("Could not prepare the game's data", error);
+                }
+                synchronized (Gen4Reader.this) {
+                    if (pack != null) restore(pack);
+                    loaded = true;
+                }
+            }, "game-data");
+            thread.setPriority(Thread.MIN_PRIORITY);
+            thread.setDaemon(true);
+            thread.start();
+        }
+        return false;
+    }
+
+    /** The game's data pack: the one kept, else built from the cartridge now. Not on the emulator's worker. */
+    GamePack prepare() {
+        return GamePacks.get(packFile, FORMAT, () -> {
+            Gen4Reader builder = new Gen4Reader(rom, packFile, layout);
+            return builder.readCartridge() ? builder.pack() : null;
+        });
+    }
+
+    /** Reads what the screens need from the cartridge; false when it is not a game EOS can read. */
+    private boolean readCartridge() throws IOException {
         try (RandomAccessFile file = new RandomAccessFile(rom, "r")) {
             Cartridge cart = new Cartridge(file);
             for (String path : MESSAGES) {
@@ -775,12 +850,25 @@ final class Gen4Reader extends GameInfo {
                     else if (classes == null && isClasses(found)) classes = found;
                     else if (isNameTable(found)) nameTables.add(found);
                 }
+                // A fan-made game may rename what the tables are known by; it keeps where they are.
+                species = species != null ? species : fallback(narc, SPECIES_NAMES, 400);
+                moves = moves != null ? moves : fallback(narc, MOVE_NAMES, 400);
+                places = places != null ? places : fallback(narc, PLACE_NAMES, 50);
+                items = items != null ? items : fallback(narc, ITEM_NAMES, 300);
+                classes = classes != null ? classes : fallback(narc, CLASS_NAMES, 50);
+                if (layout.messages[TRAINER_NAMES] < narc.length) trainerNames = Messages.read(narc[layout.messages[TRAINER_NAMES]]);
                 if (species != null) break;
+            }
+            if (species == null) return false;
+            for (int kind = 400; kind < species.length; ++kind) {
+                if (species[kind].equalsIgnoreCase("Egg")) {
+                    speciesCount = eggSpecies = kind;
+                    break;
+                }
             }
             for (String path : PERSONAL) {
                 byte[][] narc = cart.narc(path);
-                if (narc != null && narc.length > SPECIES_COUNT && narc[1].length >= 8
-                        && narc[1][0] == 45 && narc[1][1] == 49 && narc[1][5] == 65) {
+                if (narc != null && narc.length > speciesCount && narc[1].length >= 8) {
                     personal = narc;
                     break;
                 }
@@ -796,27 +884,137 @@ final class Gen4Reader extends GameInfo {
                 if (loadIcons(cart, path, arm9)) break;
             }
             if (places != null && layout != HEARTGOLD_SOULSILVER) mapLabels = findMaps(arm9, places.length);
-            regional = regional(cart.narc(platinum ? "poketool/pl_pokezukan.narc" : "poketool/pokezukan.narc"));
+            regional = regional(cart.narc(platinum ? "poketool/pl_pokezukan.narc" : "poketool/pokezukan.narc"), speciesCount);
             loadBattleCode(cart);
             if (platinum) badgeArt = badges(cart.narc("graphic/trainer_case.narc"));
             // Diamond and Pearl's town map archive has the same 30 files as Platinum's; each is checked.
             if (layout == HEARTGOLD_SOULSILVER) {
                 badgeArt = cardBadges(cart.narc("a/0/4/9"));
-                byte[][] matrices = cart.narc("a/0/4/1");
-                JohtoMap.Place[] found = JohtoMap.places(arm9, matrices, places == null ? 256 : places.length);
-                if (found != null) {
-                    mapLabels = new byte[found.length];
-                    for (int i = 0; i < found.length; ++i) mapLabels[i] = (byte) found[i].label();
+                mapMatrices = cart.narc("a/0/4/1");
+                johtoPlaces = JohtoMap.places(arm9, mapMatrices, places == null ? 256 : places.length);
+                if (johtoPlaces != null) {
+                    mapLabels = new byte[johtoPlaces.length];
+                    for (int i = 0; i < johtoPlaces.length; ++i) mapLabels[i] = (byte) johtoPlaces[i].label();
                 }
-                phoneMap = JohtoMap.from(cart.narc("a/1/4/4"), matrices, found);
+                mapGraphics = cart.narc("a/1/4/4");
             } else {
-                regionMap = SinnohMap.from(cart.narc("graphic/tmap_gra.narc"), cart.narc("fielddata/mapmatrix/map_matrix.narc"));
+                mapGraphics = cart.narc("graphic/tmap_gra.narc");
+                mapMatrices = cart.narc("fielddata/mapmatrix/map_matrix.narc");
             }
-        } catch (IOException | RuntimeException error) {
-            Logs.w("Could not read the game's files", error);
-        } catch (OutOfMemoryError error) {
-            Logs.w("Not enough memory to read the game's files");
+            readBosses(cart);
         }
+        return true;
+    }
+
+    /** Table [which] by its place in the base game's message archive, when it has at least [least] entries. */
+    private String[] fallback(byte[][] narc, int which, int least) {
+        int index = layout.messages[which];
+        if (index >= narc.length) return null;
+        String[] found = Messages.read(narc[index]);
+        if (found == null || found.length < least) return null;
+        notes.add(new String[] {"items", "species", "places", "trainer classes", "moves", "trainers"}[which] + " found by their place");
+        return found;
+    }
+
+    /** Everything read, as a pack. */
+    private GamePack pack() {
+        GamePack pack = new GamePack(FORMAT);
+        pack.putInts("species-count.i32", new int[] {speciesCount, eggSpecies});
+        pack.putText("species.txt", species);
+        pack.putText("moves.txt", moves);
+        pack.putText("places.txt", places);
+        pack.putText("items.txt", items);
+        pack.putText("classes.txt", classes);
+        pack.put("map-labels.bin", mapLabels);
+        pack.putFiles("personal.files", personal);
+        pack.putFiles("growth.files", growth);
+        pack.put("icon-palettes.bin", iconPalettes);
+        pack.put("icon-palette-index.bin", paletteIndex);
+        pack.put("move-pp.bin", basePp);
+        pack.putFiles("icons.files", icons);
+        pack.putInts("regional-dex.i32", regional);
+        pack.putIcons("badges.i32", badgeArt);
+        pack.putFiles("map-graphics.files", mapGraphics);
+        pack.putFiles("map-matrices.files", mapMatrices);
+        if (johtoPlaces != null) {
+            int[] flat = new int[4 * johtoPlaces.length];
+            for (int i = 0; i < johtoPlaces.length; ++i) {
+                JohtoMap.Place place = johtoPlaces[i];
+                flat[4 * i] = place.label();
+                flat[4 * i + 1] = place.matrix();
+                flat[4 * i + 2] = place.column();
+                flat[4 * i + 3] = place.row();
+            }
+            pack.putInts("map-places.i32", flat);
+        }
+        if (battleCode != null) {
+            pack.putLongs("battle-code.i64", new long[] {battleCodeAt, overlays});
+            pack.put("battle-code.bin", battleCode);
+        }
+        pack.putFiles("boss-headers.files", bossHeaders);
+        pack.putFiles("boss-teams.files", bossTeams);
+        pack.putText("boss-names.txt", bossNames);
+        pack.putFiles("learnsets.files", learnsets);
+        notes.add(species.length + " species names (" + speciesCount + " species), " + (moves == null ? 0 : moves.length) + " moves, "
+                + (items == null ? 0 : items.length) + " items, " + (places == null ? 0 : places.length) + " places");
+        notes.add("base data " + (personal != null) + ", icons " + (icons != null) + ", map " + (mapGraphics != null)
+                + ", badges " + (badgeArt != null) + ", bosses " + (bossHeaders != null) + ", battle code " + (battleCode != null));
+        pack.putText("notes.txt", notes.toArray(new String[0]));
+        return pack;
+    }
+
+    /** Takes in what [pack] holds, and draws the map from it. */
+    private void restore(GamePack pack) {
+        int[] counts = pack.ints("species-count.i32");
+        if (counts != null && counts.length == 2) {
+            speciesCount = counts[0];
+            eggSpecies = counts[1];
+        }
+        species = pack.text("species.txt");
+        moves = pack.text("moves.txt");
+        places = pack.text("places.txt");
+        items = pack.text("items.txt");
+        classes = pack.text("classes.txt");
+        mapLabels = pack.bytes("map-labels.bin");
+        personal = pack.files("personal.files");
+        growth = pack.files("growth.files");
+        iconPalettes = pack.bytes("icon-palettes.bin");
+        paletteIndex = pack.bytes("icon-palette-index.bin");
+        basePp = pack.bytes("move-pp.bin");
+        icons = pack.files("icons.files");
+        if (iconPalettes == null || paletteIndex == null) icons = null;
+        regional = pack.ints("regional-dex.i32");
+        badgeArt = pack.icons("badges.i32");
+        byte[][] graphics = pack.files("map-graphics.files"), matrices = pack.files("map-matrices.files");
+        int[] flat = pack.ints("map-places.i32");
+        try {
+            if (layout == HEARTGOLD_SOULSILVER) {
+                if (flat != null) {
+                    JohtoMap.Place[] found = new JohtoMap.Place[flat.length / 4];
+                    for (int i = 0; i < found.length; ++i) {
+                        found[i] = new JohtoMap.Place(flat[4 * i], flat[4 * i + 1], flat[4 * i + 2], flat[4 * i + 3]);
+                    }
+                    phoneMap = JohtoMap.from(graphics, matrices, found);
+                }
+            } else {
+                regionMap = SinnohMap.from(graphics, matrices);
+            }
+        } catch (RuntimeException error) {
+            Logs.w("Could not draw the region map", error);
+        }
+        long[] code = pack.longs("battle-code.i64");
+        battleCode = pack.bytes("battle-code.bin");
+        if (code != null && battleCode != null) {
+            battleCodeAt = code[0];
+            overlays = (int) code[1];
+        } else {
+            battleCode = null;
+        }
+        bossHeaders = pack.files("boss-headers.files");
+        bossTeams = pack.files("boss-teams.files");
+        bossNames = pack.text("boss-names.txt");
+        learnsets = pack.files("learnsets.files");
+        bosses = null;
     }
 
     /**
@@ -831,17 +1029,17 @@ final class Gen4Reader extends GameInfo {
 
     /**
      * The regional dex as national numbers: the archive gives each species its regional number (0 for
-     * none). Recognised by the first starter of Diamond and Pearl as number 1.
+     * none). Taken when every regional number from 1 up is given to exactly one species.
      */
-    private static int[] regional(byte[][] files) {
-        if (files == null || files.length == 0 || files[0].length < 2 * SPECIES_COUNT || u16(files[0], 2 * 387) != 1) {
-            return null;
-        }
+    private static int[] regional(byte[][] files, int species) {
+        if (files == null || files.length == 0) return null;
+        int total = Math.min(species, files[0].length / 2);
+        if (total < 100) return null;
         int count = 0;
-        for (int kind = 1; kind < SPECIES_COUNT; ++kind) count = Math.max(count, u16(files[0], 2 * kind));
-        if (count == 0 || count >= SPECIES_COUNT) return null;
+        for (int kind = 1; kind < total; ++kind) count = Math.max(count, u16(files[0], 2 * kind));
+        if (count == 0 || count >= total) return null;
         int[] out = new int[count];
-        for (int kind = 1; kind < SPECIES_COUNT; ++kind) {
+        for (int kind = 1; kind < total; ++kind) {
             int number = u16(files[0], 2 * kind);
             if (number > 0) out[number - 1] = kind;
         }
@@ -971,12 +1169,12 @@ final class Gen4Reader extends GameInfo {
 
     /** Species names: entry 0 is a row of dashes and entry 25 the famous electric mouse, in every language here. */
     private static boolean isSpecies(String[] names) {
-        return names.length > SPECIES_COUNT && names[0].matches("-+") && names[25].equalsIgnoreCase("Pikachu");
+        return names.length > 400 && names[0].matches("-+") && names[25].equalsIgnoreCase("Pikachu");
     }
 
-    /** Move names: entry 0 is a single dash, about 468 of them, in mixed case (an upper-case copy also exists). */
+    /** Move names: entry 0 is a single dash, about 468 of them (more in some fan-made games), in mixed case (an upper-case copy also exists). */
     private static boolean isMoves(String[] names) {
-        return names.length >= 460 && names.length <= 480 && names[0].equals("-")
+        return names.length >= 400 && names.length <= 2000 && names[0].equals("-")
                 && !names[1].equals(names[1].toUpperCase(java.util.Locale.ROOT));
     }
 
@@ -996,7 +1194,7 @@ final class Gen4Reader extends GameInfo {
 
     /** Item names: entry 1 is the best ball, by itself (a plural copy and an upper-case copy also exist). */
     private static boolean isItems(String[] names) {
-        return names.length >= 400 && names.length <= 700 && names[1].equals("Master Ball");
+        return names.length >= 300 && names.length <= 2000 && names[1].equals("Master Ball");
     }
 
     /**
@@ -1005,17 +1203,39 @@ final class Gen4Reader extends GameInfo {
      */
     private boolean loadIcons(Cartridge cart, String path, byte[] arm9) throws IOException {
         byte[][] files = cart.narc(path);
-        if (files == null || files.length < 7 + SPECIES_COUNT + 1 || !ascii(files[0], 0, 4).equals("RLCN")) return false;
+        if (files == null || files.length < 7 + speciesCount + 1 || !ascii(files[0], 0, 4).equals("RLCN")) return false;
         byte[] palette = files[0];
         int data = 16 + 8 + (int) u32(palette, 16 + 20);
         if (data + 96 > palette.length) return false;
-        int table = indexOf(arm9, FIRST_PALETTES);
-        if (table < 1 || table - 1 + SPECIES_COUNT + 1 > arm9.length) return false;
+        int table = indexOf(arm9, FIRST_PALETTES) - 1;
+        if (table < 0) table = paletteRun(arm9, files.length - 7);
+        if (table < 0 || table + speciesCount + 1 > arm9.length) return false;
         iconPalettes = slice(palette, data, 96);
-        paletteIndex = slice(arm9, table - 1, SPECIES_COUNT + 1);
-        icons = new byte[SPECIES_COUNT + 1][];
-        for (int k = 0; k <= SPECIES_COUNT; ++k) icons[k] = files[7 + k];
+        paletteIndex = slice(arm9, table, speciesCount + 1);
+        icons = new byte[speciesCount + 1][];
+        for (int k = 0; k <= speciesCount; ++k) icons[k] = files[7 + k];
         return true;
+    }
+
+    /**
+     * Where a fan-made game that recoloured its first icons keeps the palette numbers: one for each icon
+     * file ([length]), ending where a run of bytes that are each 0, 1 or 2, using all three many times,
+     * ends (another such table may come just before). -1 when there is none.
+     */
+    private static int paletteRun(byte[] arm9, int length) {
+        int start = 0;
+        int[] seen = new int[3];
+        for (int i = 0; i <= arm9.length; ++i) {
+            int value = i < arm9.length ? arm9[i] & 0xFF : 255;
+            if (value <= 2) {
+                ++seen[value];
+                continue;
+            }
+            if (i - start >= length && seen[0] > 50 && seen[1] > 50 && seen[2] > 50) return i - length;
+            start = i + 1;
+            seen = new int[3];
+        }
+        return -1;
     }
 
     /** Location names: the first town of the region is entry 1, after the "Mystery Zone" placeholder. */
