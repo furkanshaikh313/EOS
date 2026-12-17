@@ -38,7 +38,7 @@ On macOS or Linux, use `./gradlew :app:assembleDebug :app:lintDebug` with that J
 | SNES | [Snes9x](https://github.com/libretro/snes9x) | `.smc`, `.sfc`, `.fig` |
 | Nintendo 64 | [Mupen64Plus-Next](https://github.com/libretro/mupen64plus-libretro-nx), GLES 3 | `.n64`, `.z64`, `.v64` |
 | Game Boy / Color | [Gambatte](https://github.com/libretro/gambatte-libretro) | `.gb`, `.gbc` |
-| Game Boy Advance | [VBA-M](https://github.com/libretro/vbam-libretro); [gpSP](https://github.com/libretro/gpsp) for link play | `.gba` |
+| Game Boy Advance | [VBA-M](https://github.com/libretro/vbam-libretro); [gpSP](https://github.com/libretro/gpsp) for link play, also with RetroArch | `.gba` |
 | Nintendo DS | [melonDS DS](https://github.com/JesseTG/melonds-ds) | `.nds` |
 | Nintendo 3DS | [Azahar](https://azahar-emu.org) | `.3ds`, `.cci`, `.cxi`, `.3dsx` (decrypted) |
 | Genesis / Mega Drive | [Genesis Plus GX](https://github.com/libretro/Genesis-Plus-GX) | `.gen`, `.bin`, `.md`, `.smd` |

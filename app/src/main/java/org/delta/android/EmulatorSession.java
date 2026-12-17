@@ -137,7 +137,10 @@ final class EmulatorSession {
      * in-game save. [listener] hears what happens, on the main thread.
      */
     void startLink(String host, int port, String label, LinkSession.Listener listener) {
-        LinkSession.Listener onMain = (message, ended) -> main.post(() -> { if (!closed) listener.event(message, ended); });
+        LinkSession.Listener onMain = (message, ended) -> {
+            Logs.i("Link: " + message);
+            main.post(() -> { if (!closed) listener.event(message, ended); });
+        };
         WORKER.execute(() -> {
             if (!opened || closed) return;
             try {
@@ -148,10 +151,23 @@ final class EmulatorSession {
                     switchCore(true);
                 }
                 String protocol = linkProtocol();
-                if (!linkReady() || protocol == null) throw new IOException("This game cannot link here.");
-                link = host == null ? LinkSession.host(protocol, label, onMain)
-                        : LinkSession.join(new InetSocketAddress(host, port), protocol, onMain);
-                Logs.i("Link: " + (host == null ? "hosting on port " + link.port() : "joining a friend") + " with " + protocol);
+                String[] info = linkCoreInfo();
+                if (!linkReady() || protocol == null || info == null) throw new IOException("This game cannot link here.");
+                LinkSession.Game identity = new LinkSession.Game(info[0], info[1], protocol, romCrc(), label, "EOS player");
+                link = host == null ? LinkSession.host(identity, onMain)
+                        : LinkSession.join(new InetSocketAddress(host, port), identity, onMain);
+                if (host == null) {
+                    // Friends ask the network who hosts; many phones drop such questions without this.
+                    android.net.wifi.WifiManager wifi = context.getApplicationContext().getSystemService(android.net.wifi.WifiManager.class);
+                    if (wifi != null) {
+                        android.net.wifi.WifiManager.MulticastLock lock = wifi.createMulticastLock("eos-link-host");
+                        lock.setReferenceCounted(false);
+                        lock.acquire();
+                        link.onClose(lock::release);
+                    }
+                }
+                Logs.i("Link: " + (host == null ? "hosting on port " + link.port() : "joining a friend") + " with "
+                        + info[0] + " " + info[1] + ", " + protocol);
                 wake();
             } catch (IOException | RuntimeException error) {
                 Logs.w("Link failed", error);
@@ -165,6 +181,19 @@ final class EmulatorSession {
                 wake();
             }
         });
+    }
+
+    /** The game file's CRC-32, which RetroArch shows when two games differ. 0 if it cannot be read. */
+    private int romCrc() {
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        try (java.io.InputStream in = new java.io.FileInputStream(store.rom(game))) {
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = in.read(buffer)) > 0) crc.update(buffer, 0, count);
+            return (int) crc.getValue();
+        } catch (IOException error) {
+            return 0;
+        }
     }
 
     /** Leaves the link and goes back to the usual core, from the in-game save. */
@@ -747,6 +776,8 @@ final class EmulatorSession {
     private native void setCheats(String[] cheats);
     private native boolean linkReady();
     private native String linkProtocol();
+    /** The core's name and version, as it reports them. */
+    private native String[] linkCoreInfo();
     private native void linkStart(int player);
     private native boolean linkJoined(int player);
     private native void linkLeft(int player);

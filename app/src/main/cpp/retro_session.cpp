@@ -731,6 +731,17 @@ extern "C" JNIEXPORT jstring JNICALL JNI_SESSION(linkProtocol)(JNIEnv* env, jobj
     return env->NewStringUTF(current->netpacket.protocol_version ? current->netpacket.protocol_version : "unnamed");
 }
 
+extern "C" JNIEXPORT jobjectArray JNICALL JNI_SESSION(linkCoreInfo)(JNIEnv* env, jobject) {
+    if (!current || !current->initialized) return nullptr;
+    retro_system_info info{};
+    current->retro_get_system_info(&info);
+    auto result = env->NewObjectArray(2, env->FindClass("java/lang/String"), nullptr);
+    if (!result) return nullptr;
+    env->SetObjectArrayElement(result, 0, env->NewStringUTF(info.library_name ? info.library_name : ""));
+    env->SetObjectArrayElement(result, 1, env->NewStringUTF(info.library_version ? info.library_version : ""));
+    return result;
+}
+
 extern "C" JNIEXPORT void JNICALL JNI_SESSION(linkStart)(JNIEnv*, jobject, jint player) {
     auto& s = *current;
     if (!s.hasNetpacket || s.linked) return;

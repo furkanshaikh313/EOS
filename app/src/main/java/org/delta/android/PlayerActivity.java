@@ -675,11 +675,13 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
             return;
         }
         builder.setTitle("Link with friends")
-                .setMessage("Battle and trade with friends on the same Wi-Fi or hotspot. Everyone needs EOS and "
-                        + "their own Ruby, Sapphire, Emerald, FireRed or LeafGreen.\n\n"
+                .setMessage("Battle and trade with friends on the same Wi-Fi or hotspot. Everyone needs their own "
+                        + "Ruby, Sapphire, Emerald, FireRed or LeafGreen, and EOS or RetroArch with the gpSP core, "
+                        + "on iPhone, Android or a computer.\n\n"
                         + (session.onLinkCore() ? "" : "Save in the game first: linking restarts the game from its in-game save. ")
                         + "Save states and fast forward are off while linked.\n\n"
-                        + "One phone hosts and the others join it.")
+                        + "One phone hosts and the others join it. To join RetroArch, your friend starts the game "
+                        + "with gpSP and picks Netplay, Host.")
                 .setNegativeButton("Back", (d, w) -> showPauseItems())
                 .setNeutralButton("Join", (d, w) -> findHosts())
                 .setPositiveButton("Host", (d, w) -> startLink(null, 0));
@@ -697,7 +699,9 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         if (host == null) {
             List<String> addresses = LinkSession.addresses();
             show(new AlertDialog.Builder(this).setTitle("Hosting")
-                    .setMessage("Ask your friends to open the pause menu, tap Link with friends, then Join."
+                    .setMessage("Ask your friends to open the pause menu, tap Link with friends, then Join. "
+                            + "In RetroArch, they start the game with the gpSP core, then go to Netplay, Connect "
+                            + "to Netplay Host, and Refresh Netplay LAN List."
                             + (addresses.isEmpty() ? "\n\nThis phone is not on a Wi-Fi network or hotspot."
                             : "\n\nIf they do not see this phone, they can type " + String.join(" or ", addresses) + "."))
                     .setOnCancelListener(d -> resumeGame())
@@ -725,7 +729,13 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         AlertDialog list = new AlertDialog.Builder(this).setTitle("Looking for friends\u2026")
                 .setAdapter(hosts, (d, which) -> {
                     LinkSession.Host host = hosts.getItem(which);
-                    if (host != null) startLink(host.address().getAddress().getHostAddress(), host.address().getPort());
+                    if (host == null) return;
+                    if (!host.linkable()) {
+                        message("That RetroArch runs another core. Your friend needs to start the game with gpSP.");
+                        linkMenu();
+                        return;
+                    }
+                    startLink(host.address().getAddress().getHostAddress(), host.address().getPort());
                 })
                 .setNegativeButton("Back", (d, w) -> linkMenu())
                 .setNeutralButton("Type address", (d, w) -> typeAddress())
@@ -744,6 +754,7 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         }), () -> ui.post(() -> {
             if (!list.isShowing()) return;
             list.setTitle(hosts.isEmpty() ? "No one found. Is your friend hosting on this Wi-Fi?" : "Pick your friend");
+            if (hosts.isEmpty()) Logs.i("Link: no hosts answered");
         }));
     }
 
@@ -756,7 +767,8 @@ public final class PlayerActivity extends Activity implements EmulatorSession.Cl
         box.setPadding(pad, Ui.dp(this, 8), pad, 0);
         box.addView(field);
         show(new AlertDialog.Builder(this).setTitle("Friend\u2019s address")
-                .setMessage("Your friend\u2019s phone shows it after they tap Host.")
+                .setMessage("Your friend\u2019s phone shows it after they tap Host. For RetroArch, it is the "
+                        + "device\u2019s Wi-Fi address; add :port if they changed RetroArch\u2019s netplay port.")
                 .setView(box)
                 .setOnCancelListener(d -> linkMenu())
                 .setNegativeButton("Back", (d, w) -> linkMenu())

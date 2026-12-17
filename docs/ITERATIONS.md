@@ -146,6 +146,13 @@ A player's own Black 2 then gave the sequels their region map and badges, which 
 - EOS passes the core's packets over TCP; the host passes on what friends send each other. The wireless adapter waits for answers inside a frame, so the network is read then too, at most once a millisecond.
 - Checked on a PC only: host and three friends on one computer, a fourth refused, a 60 KB packet, 500 in order, someone leaving, the host leaving, a wrong core. **Not checked:** any of it in a game, on phones, or across real Wi-Fi.
 
+### 30. Link play with RetroArch (17 Dec)
+
+- EOS now speaks RetroArch's netplay protocol instead of its own, in the mode RetroArch uses for cores with the libretro packet interface. Phones with EOS still link with each other, and also with RetroArch running gpSP, on iPhone, Android or a computer, whichever hosts.
+- Hosts are found as RetroArch finds them: friends ask the network, and hosts answer with their name, core and game. The host holds a Wi-Fi multicast lock while hosting, so the question reaches it. The port is RetroArch's, 55435.
+- Both sides check that the other runs gpSP with the same packet protocol, and EOS says what to change when not: another core, another gpSP, a netplay password, an old RetroArch.
+- Checked against RetroArch 1.22.2 for Windows on this PC, both ways, with Emerald. **Not checked:** a battle or trade, real Wi-Fi, RetroArch on iPhone.
+
 ## Lessons
 
 - Test what the player experiences: measure the sound, look at the screen.
