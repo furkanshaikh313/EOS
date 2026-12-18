@@ -32,6 +32,10 @@ import java.util.TreeMap;
  * boxes in memory, how a battle is kept, and where a live record has its battle numbers follow from the addresses and
  * notes in PKMN-NTR and PokeDaisy. Facts only, no code is taken from any of them. The team's list and the live position
  * were found in Ultra Sun, and the icon tables in Ultra Sun, X and Omega Ruby.
+ *
+ * What is read from the cartridge is kept in the game's data pack ({@link GamePack}), built once in the background. A
+ * fan-made game made as a mod (a "romfs" folder of changed files and a patch of the program, as the 3DS core loads them)
+ * is read with the mod's files in place of the cartridge's.
  */
 final class ThreeDsReader extends GameInfo {
     private static final int STORED = 232, PARTY_MON = 260, LIVE_MON = 484, BOX_SIZE = 30;
@@ -118,7 +122,12 @@ final class ThreeDsReader extends GameInfo {
         }
     }
 
-    private final File rom, saves;
+    /** The version of what is read into the pack; a pack of another version is built again. */
+    static final String FORMAT = "3ds v1";
+
+    private final File rom, saves, packFile;
+    /** The game's mod folder (with "romfs" and "exefs"), whether or not it has one. */
+    private final File mod;
     private final Layout at;
     private final String title;
     private final Block bag, dex, misc, boxNames, boxes, time;
@@ -139,22 +148,30 @@ final class ThreeDsReader extends GameInfo {
     private int positionSearches;
     private String lastPlace = "";
 
-    private boolean loaded;
+    private boolean loaded, loading;
     private String[] species, moves, items, places;
     /** Per zone: the number of its place's name. */
     private int[] zonePlaces;
     private byte[][] personal;
     private byte[] basePp;
-    private byte[] code;
-    private int iconTable = -1;
+    /** Per species: its icon's number, the female one's, then one for each form when it has a list of them. */
+    private int[][] iconNumbers;
     private byte[][] icons;
+    /** For the guide: the trainers, their teams, and the text of trainers' names and (in Alola) classes. */
+    private byte[][] trainerFiles, teamFiles;
+    private String[] trainerNames, trainerClasses;
+    /** The zones' table and the map's files, as the cartridge has them, kept for the pack. */
+    private byte[] zoneTable, mapFile, spotFile;
+    private final List<String> notes = new ArrayList<>();
     private List<Icon> badgeArt;
     private ThreeDsMap regionMap;
     private final Map<Integer, Icon> iconCache = new HashMap<>();
 
-    private ThreeDsReader(File rom, File saves, String title, Layout at) {
+    private ThreeDsReader(File rom, File saves, File mod, File packFile, String title, Layout at) {
         this.rom = rom;
         this.saves = saves;
+        this.mod = mod;
+        this.packFile = packFile;
         this.title = title;
         this.at = at;
         int bagSize = 0;
@@ -168,8 +185,11 @@ final class ThreeDsReader extends GameInfo {
         blocks = List.of(bag, dex, misc, boxNames, boxes, time);
     }
 
-    /** By the game's title number; [data] is the folder with the core's files. Null for any other game. */
-    static GameInfo detect(File rom, File data) {
+    /**
+     * By the game's title number; [data] is the folder with the core's files, [pack] where what is read from the
+     * cartridge is kept. Null for any other game.
+     */
+    static GameInfo detect(File rom, File data, File pack) {
         try (RandomAccessFile file = new RandomAccessFile(rom, "r")) {
             byte[] head = bytes(file, Cartridge.program(file), 0x200);
             if (u32(head, 0x11C) != 0x00040000L) return null;
@@ -181,11 +201,29 @@ final class ThreeDsReader extends GameInfo {
                 case "001b5000", "001b5100" -> USUM;
                 default -> null;
             };
-            return layout == null ? null : new ThreeDsReader(rom, new File(data, "save/Azahar/sdmc/Nintendo 3DS"), title, layout);
+            if (layout == null) return null;
+            File mod = modFolder(data, titleId(head));
+            return new ThreeDsReader(rom, new File(data, "save/Azahar/sdmc/Nintendo 3DS"), mod, pack, title, layout);
         } catch (IOException | RuntimeException error) {
             return null;
         }
     }
+
+    /** The game's title number as the core names its folders (16 capital hex digits), or null for a file that is not a 3DS game. */
+    static String titleId(File rom) {
+        try (RandomAccessFile file = new RandomAccessFile(rom, "r")) {
+            return titleId(bytes(file, Cartridge.program(file), 0x200));
+        } catch (IOException | RuntimeException error) {
+            return null;
+        }
+    }
+
+    private static String titleId(byte[] head) {
+        return String.format(Locale.ROOT, "%08X%08X", u32(head, 0x11C), u32(head, 0x118));
+    }
+
+    /** Where the core looks for the mod of the game [titleId], in the core's folder [data]. */
+    static File modFolder(File data, String titleId) { return new File(data, "save/Azahar/load/mods/" + titleId); }
 
     // --- the team ---
 
@@ -941,8 +979,8 @@ final class ThreeDsReader extends GameInfo {
         if (save == null || species == null) return null;
         if (!guideLoaded) {
             guideLoaded = true;
-            try (RandomAccessFile file = new RandomAccessFile(rom, "r")) {
-                loadGuide(new Cartridge(file));
+            try {
+                loadGuide();
             } catch (IOException | RuntimeException error) {
                 bosses.clear();
                 Logs.w("Could not read the 3DS game's trainers", error);
@@ -965,12 +1003,11 @@ final class ThreeDsReader extends GameInfo {
         return new Guide(out, next);
     }
 
-    private void loadGuide(Cartridge cart) throws IOException {
+    private void loadGuide() throws IOException {
         Story story = at.story;
-        byte[][] trainers = cart.plain(story.trainers), teams = cart.plain(story.teams);
-        byte[][] text = story.classes < 0 ? cart.archive(at.text, story.names) : cart.archive(at.text, story.names, story.classes);
-        String[] names = messages(text[story.names]);
-        if (trainers.length != teams.length) return;
+        byte[][] trainers = trainerFiles, teams = teamFiles;
+        String[] names = trainerNames;
+        if (trainers == null || teams == null || names == null || trainers.length != teams.length) return;
         if (!at.alola()) {
             for (int i = 0; i < story.bosses.length; ++i) {
                 int id = story.bosses[i];
@@ -981,7 +1018,8 @@ final class ThreeDsReader extends GameInfo {
             return;
         }
         // Alola's are found by name, as the first of that name stronger than what came before.
-        String[] classes = messages(text[story.classes]);
+        String[] classes = trainerClasses;
+        if (classes == null) return;
         String elite = "Elite Four", trial = "Island Kahuna";
         boolean sequel = at == USUM;
         Stop[] road = {new Stop("Grand trial 1", "Hala", trial, "Fightinium Z", "Iki Town"),
@@ -1077,40 +1115,149 @@ final class ThreeDsReader extends GameInfo {
 
     // --- the player's cartridge ---
 
+    /**
+     * Starts getting the game's data on a thread of its own (from the pack, or building that), as the readers are asked
+     * from the emulator's side; until it is ready the screens show what they show for an unreadable game.
+     */
     private void load() {
-        if (loaded) return;
-        loaded = true;
+        if (loaded || loading) return;
+        loading = true;
+        Thread thread = new Thread(() -> {
+            GamePack pack = null;
+            try {
+                pack = prepare();
+            } catch (RuntimeException | OutOfMemoryError error) {
+                Logs.w("Could not prepare the 3DS game's data", error);
+            }
+            synchronized (ThreeDsReader.this) {
+                if (pack != null) restore(pack);
+                loaded = true;
+            }
+        }, "game-data");
+        thread.setPriority(Thread.MIN_PRIORITY);
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /** The game's data pack: the one kept, else built from the cartridge (and its mod) now. Not on the emulator's side. */
+    GamePack prepare() {
+        return GamePacks.get(packFile, FORMAT, () -> new ThreeDsReader(rom, saves, mod, packFile, title, at).readCartridge());
+    }
+
+    /** Reads what the screens need from the cartridge, with the mod's files in place of its own; null when nothing is readable. */
+    private GamePack readCartridge() throws IOException {
         try (RandomAccessFile file = new RandomAccessFile(rom, "r")) {
-            Cartridge cart = new Cartridge(file);
+            Cartridge cart = new Cartridge(file, mod);
             byte[][] text = cart.archive(at.text, at.species, at.moves, at.items, at.places);
             species = messages(text[at.species]);
             moves = messages(text[at.moves]);
             items = messages(text[at.items]);
             places = messages(text[at.places]);
+            if (species.length <= at.last) return null;
             byte[][] base = cart.archive(at.personal);
             // Checked by the first species, whose HP and strength are the same in every game.
             if (base.length > at.last && base[1].length >= 0x22 && base[1][0] == 45 && base[1][1] == 49) personal = base;
             basePp = basePp(cart.archive(at.move));
             int size = at.alola() ? 0x54 : 56;
-            byte[] zones = zones(at.alola() ? cart.archive(at.zones, 0) : cart.archive(at.zones), size);
-            if (zones != null) {
-                zonePlaces = new int[zones.length / size];
-                for (int i = 0; i < zonePlaces.length; ++i) zonePlaces[i] = u16(zones, size * i + 0x1C) & 0x1FF;
-                regionMap = map(cart, zones);
+            zoneTable = zones(at.alola() ? cart.archive(at.zones, 0) : cart.archive(at.zones), size);
+            if (zoneTable != null) {
+                try {
+                    mapFile = cart.archive(at.story.map, 0)[0];
+                    if (!at.alola()) spotFile = cart.archive(at.story.spots, 0)[0];
+                } catch (IOException | RuntimeException error) {
+                    Logs.w("Could not read the 3DS game's map", error);
+                }
             }
-            code = cart.code();
-            iconTable = iconTable(code, at.alola() ? new int[]{1, 2, 3, 5, 6, 7, 10, 11, 12} : new int[]{1, 2, 4, 5, 6, 9, 10, 11, 13});
-            if (iconTable >= 0) icons = cart.archive(at.icons);
-            else Logs.w("The icons' order was not found");
+            byte[] code = cart.code();
+            int table = iconTable(code, at.alola() ? new int[]{1, 2, 3, 5, 6, 7, 10, 11, 12} : new int[]{1, 2, 4, 5, 6, 9, 10, 11, 13});
+            if (table >= 0) {
+                iconNumbers = iconNumbers(code, table);
+                icons = cart.archive(at.icons);
+            } else Logs.w("The icons' order was not found");
             if (at.badgeArt >= 0) badgeArt = badges(cart.archive(at.badgeArt, 0)[0]);
-            Logs.i("3DS companion: " + title + ", " + species.length + " species, " + moves.length + " moves, " + items.length
-                    + " items, base data " + (personal != null) + ", PP " + (basePp != null) + ", icons "
-                    + (icons == null ? 0 : icons.length) + ", badges " + (badgeArt != null) + ", map " + (regionMap != null) + ", first " + name(species, 1, "?") + ", " + name(moves, 1, "?") + ", " + name(items, 1, "?"));
-        } catch (IOException | RuntimeException error) {
-            Logs.w("Could not read the 3DS game's files", error);
-        } catch (OutOfMemoryError error) {
-            Logs.w("Not enough memory to read the 3DS game's files");
+            Story story = at.story;
+            try {
+                trainerFiles = cart.plain(story.trainers);
+                teamFiles = cart.plain(story.teams);
+                byte[][] names = story.classes < 0 ? cart.archive(at.text, story.names) : cart.archive(at.text, story.names, story.classes);
+                trainerNames = messages(names[story.names]);
+                if (story.classes >= 0) trainerClasses = messages(names[story.classes]);
+            } catch (IOException | RuntimeException error) {
+                Logs.w("Could not read the 3DS game's trainers", error);
+            }
+            if (cart.modded) notes.add("with its mod");
+            return pack();
         }
+    }
+
+    /** Everything read, as a pack. */
+    private GamePack pack() {
+        GamePack pack = new GamePack(FORMAT);
+        pack.putText("species.txt", species);
+        pack.putText("moves.txt", moves);
+        pack.putText("items.txt", items);
+        pack.putText("places.txt", places);
+        pack.putFiles("personal.files", personal);
+        pack.put("move-pp.bin", basePp);
+        pack.put("zones.bin", zoneTable);
+        pack.put("map.bin", mapFile);
+        pack.put("map-spots.bin", spotFile);
+        if (iconNumbers != null) {
+            List<Integer> flat = new ArrayList<>();
+            for (int[] numbers : iconNumbers) {
+                flat.add(numbers.length);
+                for (int number : numbers) flat.add(number);
+            }
+            int[] out = new int[flat.size()];
+            for (int i = 0; i < out.length; ++i) out[i] = flat.get(i);
+            pack.putInts("icon-numbers.i32", out);
+            pack.putFiles("icons.files", icons);
+        }
+        pack.putIcons("badges.i32", badgeArt);
+        pack.putFiles("trainers.files", trainerFiles);
+        pack.putFiles("trainer-teams.files", teamFiles);
+        pack.putText("trainer-names.txt", trainerNames);
+        pack.putText("trainer-classes.txt", trainerClasses);
+        notes.add(title + ": " + species.length + " species, " + moves.length + " moves, " + items.length + " items, "
+                + places.length + " places");
+        notes.add("base data " + (personal != null) + ", PP " + (basePp != null) + ", icons " + (icons == null ? 0 : icons.length)
+                + ", badges " + (badgeArt != null) + ", map " + (mapFile != null) + ", trainers " + (trainerFiles == null ? 0 : trainerFiles.length));
+        pack.putText("notes.txt", notes.toArray(new String[0]));
+        return pack;
+    }
+
+    /** Takes in what [pack] holds, and draws the map from it. */
+    private void restore(GamePack pack) {
+        species = pack.text("species.txt");
+        moves = pack.text("moves.txt");
+        items = pack.text("items.txt");
+        places = pack.text("places.txt");
+        personal = pack.files("personal.files");
+        basePp = pack.bytes("move-pp.bin");
+        int[] flat = pack.ints("icon-numbers.i32");
+        icons = pack.files("icons.files");
+        if (flat != null && icons != null) {
+            List<int[]> numbers = new ArrayList<>();
+            for (int i = 0; i < flat.length && i + flat[i] < flat.length; i += 1 + flat[i]) {
+                numbers.add(Arrays.copyOfRange(flat, i + 1, i + 1 + flat[i]));
+            }
+            iconNumbers = numbers.toArray(new int[0][]);
+        } else icons = null;
+        badgeArt = pack.icons("badges.i32");
+        trainerFiles = pack.files("trainers.files");
+        teamFiles = pack.files("trainer-teams.files");
+        trainerNames = pack.text("trainer-names.txt");
+        trainerClasses = pack.text("trainer-classes.txt");
+        byte[] zones = pack.bytes("zones.bin");
+        int size = at.alola() ? 0x54 : 56;
+        if (zones != null && species != null && places != null) {
+            zonePlaces = new int[zones.length / size];
+            for (int i = 0; i < zonePlaces.length; ++i) zonePlaces[i] = u16(zones, size * i + 0x1C) & 0x1FF;
+            regionMap = map(pack.bytes("map.bin"), pack.bytes("map-spots.bin"), zones);
+        }
+        Logs.i("3DS companion: " + title + ", " + (species == null ? 0 : species.length) + " species, icons "
+                + (icons == null ? 0 : icons.length) + ", badges " + (badgeArt != null) + ", map " + (regionMap != null)
+                + ", trainers " + (trainerFiles == null ? 0 : trainerFiles.length) + ", first " + name(species, 1, "?"));
     }
 
     /**
@@ -1126,13 +1273,13 @@ final class ThreeDsReader extends GameInfo {
         return null;
     }
 
-    private ThreeDsMap map(Cartridge cart, byte[] zones) {
+    private ThreeDsMap map(byte[] pack, byte[] spots, byte[] zones) {
+        if (pack == null || !at.alola() && spots == null) return null;
         try {
-            byte[] pack = cart.archive(at.story.map, 0)[0];
             if (at.alola()) return ThreeDsMap.islands(pack, zones, at == USUM);
             String picture = at == XY ? "townmap_bg1.bclim" : "poke_navi_map.bclim";
-            return ThreeDsMap.region(pack, picture, cart.archive(at.story.spots, 0)[0], at.story.spotSize, zones);
-        } catch (IOException | RuntimeException error) {
+            return ThreeDsMap.region(pack, picture, spots, at.story.spotSize, zones);
+        } catch (RuntimeException error) {
             Logs.w("Could not read the 3DS game's map", error);
             return null;
         }
@@ -1166,13 +1313,30 @@ final class ThreeDsReader extends GameInfo {
         return -1;
     }
 
-    private Icon icon(int kind, int form, boolean female) {
-        if (icons == null || kind < 1 || kind > at.last) return null;
-        int entry = iconTable + 16 * kind, number = u16(code, entry + (female ? 2 : 0));
-        long list = u32(code, entry + 4) - 0x100000;
-        if (form > 0 && form < u16(code, entry + 12) && list > 0 && list + 2L * form + 2 <= code.length) {
-            number = u16(code, (int) list + 2 * form);
+    /**
+     * Per species from the program's table at [table]: its icon, the female one, then the list for its forms when the
+     * entry has one inside the program.
+     */
+    private int[][] iconNumbers(byte[] code, int table) {
+        int[][] out = new int[at.last + 1][];
+        for (int kind = 0; kind <= at.last; ++kind) {
+            int entry = table + 16 * kind, forms = u16(code, entry + 12);
+            long list = u32(code, entry + 4) - 0x100000;
+            boolean listed = forms > 1 && list > 0 && list + 2L * forms <= code.length;
+            int[] numbers = new int[2 + (listed ? forms : 0)];
+            numbers[0] = u16(code, entry);
+            numbers[1] = u16(code, entry + 2);
+            for (int f = 0; listed && f < forms; ++f) numbers[2 + f] = u16(code, (int) list + 2 * f);
+            out[kind] = numbers;
         }
+        return out;
+    }
+
+    private Icon icon(int kind, int form, boolean female) {
+        if (icons == null || iconNumbers == null || kind < 1 || kind > at.last || kind >= iconNumbers.length) return null;
+        int[] numbers = iconNumbers[kind];
+        int number = numbers[female ? 1 : 0];
+        if (form > 0 && 2 + form < numbers.length) number = numbers[2 + form];
         return number <= 0 || number >= icons.length ? null : iconCache.computeIfAbsent(number, n -> at.alola() ? picture(icons[n]) : paletted(icons[n]));
     }
 
@@ -1254,13 +1418,21 @@ final class ThreeDsReader extends GameInfo {
 
     private static int scale(int five) { return five << 3 | five >> 2; }
 
-    /** A decrypted 3DS game: its program, and the archives of its main file system. */
+    /**
+     * A decrypted 3DS game: its program, and the archives of its main file system. Where the game has a mod, a file the
+     * mod has (romfs/a/x/y/z, exefs/code.bin) is read in place of the cartridge's, and the program is patched as the mod
+     * says (code.ips), as the core does.
+     */
     private static final class Cartridge {
         final RandomAccessFile file;
         final long program, folders, files, content;
+        final File mod;
+        /** Whether anything was read from the mod. */
+        boolean modded;
 
-        Cartridge(RandomAccessFile file) throws IOException {
+        Cartridge(RandomAccessFile file, File mod) throws IOException {
             this.file = file;
+            this.mod = mod;
             program = program(file);
             long at = program + u32(bytes(file, program + 0x1B0, 4), 0) * 0x200;
             byte[] hashes = bytes(file, at, 0x60);
@@ -1281,8 +1453,60 @@ final class ThreeDsReader extends GameInfo {
             return at;
         }
 
-        /** The program, unpacked where the game says it is packed. */
+        /** The program as the game runs it: the mod's if it has one, else the cartridge's, then the mod's patch applied. */
         byte[] code() throws IOException {
+            File own = mod == null ? null : new File(mod, "exefs/code.bin");
+            byte[] code = own != null && own.isFile() && own.length() < 64 << 20 ? Files.readAllBytes(own.toPath()) : null;
+            modded |= code != null;
+            if (code == null) code = cartridgeCode();
+            for (String patch : new String[]{"exefs/code.ips", "code.ips"}) {
+                File ips = mod == null ? null : new File(mod, patch);
+                if (ips == null || !ips.isFile() || ips.length() > 16 << 20) continue;
+                byte[] patched = ips(code, Files.readAllBytes(ips.toPath()));
+                if (patched == null) {
+                    Logs.w("The mod's program patch could not be read");
+                    break;
+                }
+                modded = true;
+                return patched;
+            }
+            return code;
+        }
+
+        /**
+         * An IPS patch applied: "PATCH", then records of a 3-byte offset and a 2-byte length (big-endian) with that many
+         * bytes, or a length of 0 then a 2-byte count of one byte repeated, until "EOF". Null when it is not one.
+         */
+        static byte[] ips(byte[] code, byte[] patch) {
+            if (patch.length < 8 || !ascii(patch, 0, 5).equals("PATCH")) return null;
+            byte[] out = code;
+            int at = 5;
+            while (at + 3 <= patch.length) {
+                if (ascii(patch, at, 3).equals("EOF")) return out;
+                if (at + 5 > patch.length) return null;
+                int offset = (patch[at] & 0xFF) << 16 | (patch[at + 1] & 0xFF) << 8 | patch[at + 2] & 0xFF;
+                int length = (patch[at + 3] & 0xFF) << 8 | patch[at + 4] & 0xFF;
+                at += 5;
+                boolean run = length == 0;
+                if (run) {
+                    if (at + 3 > patch.length) return null;
+                    length = (patch[at] & 0xFF) << 8 | patch[at + 1] & 0xFF;
+                } else if (at + length > patch.length) return null;
+                if (offset + length > out.length) out = Arrays.copyOf(out, offset + length);
+                if (run) {
+                    Arrays.fill(out, offset, offset + length, patch[at + 2]);
+                    at += 3;
+                } else {
+                    System.arraycopy(patch, at, out, offset, length);
+                    at += length;
+                }
+                if (out == code) out = code.clone();
+            }
+            return null;
+        }
+
+        /** The cartridge's program, unpacked where the game says it is packed. */
+        private byte[] cartridgeCode() throws IOException {
             boolean packed = (bytes(file, program + 0x20D, 1)[0] & 1) != 0;
             long at = program + u32(bytes(file, program + 0x1A0, 4), 0) * 0x200;
             byte[] head = bytes(file, at, 0x200);
@@ -1329,7 +1553,17 @@ final class ThreeDsReader extends GameInfo {
         byte[][] plain(int number) throws IOException { return files(number, false); }
 
         private byte[][] files(int number, boolean packed, int... wanted) throws IOException {
-            long at = find(number);
+            File own = mod == null ? null : new File(mod, "romfs/a/" + number / 100 + "/" + number / 10 % 10 + "/" + number % 10);
+            if (own != null && own.isFile()) {
+                modded = true;
+                try (RandomAccessFile modFile = new RandomAccessFile(own, "r")) {
+                    return files(modFile, 0, number, packed, wanted);
+                }
+            }
+            return files(file, find(number), number, packed, wanted);
+        }
+
+        private static byte[][] files(RandomAccessFile file, long at, int number, boolean packed, int... wanted) throws IOException {
             byte[] start = bytes(file, at, 0x1C);
             if (!ascii(start, 0, 4).equals("CRAG")) throw new IOException("Not an archive: " + number);
             int head = u16(start, 4);

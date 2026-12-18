@@ -13,7 +13,7 @@
 - NES, SNES, N64, Game Boy / Color, GBA, DS and Genesis
 - Touch controls, physical controllers and keyboards, with button remapping
 - Hold buttons, touch feedback, GBA motion controls
-- **3DS** (new, early): both screens, touch, circle pad, ZL and ZR, fast forward, built-in skins, and compatibility graphics for phones that show a black picture. Needs a 64-bit ARM phone with OpenGL ES 3.2 and decrypted games. The companion reads X and Y to Ultra Sun and Ultra Moon (only Ultra Sun is tested in the app). No save states, cheats, microphone, C-stick, imported skins or button remapping there yet
+- **3DS** (new, early): both screens, touch, circle pad, ZL and ZR, fast forward, built-in skins, and compatibility graphics for phones that show a black picture. Needs a 64-bit ARM phone with OpenGL ES 3.2 and decrypted games. The companion reads X and Y to Ultra Sun and Ultra Moon (only Ultra Sun is tested in the app). Homebrew (.3dsx) can come in a ZIP with the files it reads from the SD card (a "3ds" folder), which are put on the core's SD card. A 3DS game can have a mod (a fan-made version: a ZIP with a romfs or exefs folder), added from the game's menu in the library. No save states, cheats, microphone, C-stick, imported skins or button remapping there yet
 - DS touch screen, simulated or real microphone, one-screen mode, and a touch panel beside the big top screen
 - Fast forward from 1.5× to 9×, remembered per console, with an **FF** button on the controller (not on N64 or imported skins). Hold FF to pick 3×, 5×, 6×, 7×, 8× or 9×. A phone that is too slow for the chosen speed runs as fast as it can. On 3DS, FF always runs as fast as the phone can
 - Screenshots, optional video smoothing
@@ -34,7 +34,7 @@
 - Collapsible controls, upright and sideways
 
 **Game info**
-- In the monster-collecting series on Game Boy and Color (generations 1 and 2), GBA (generation 3, and fan-made games built on FireRed, LeafGreen or Emerald, such as Unbound: their own map, species, sprites, items and moves are read from the game file and kept, so nothing is set up by hand) and DS (generations 4 and 5; fan-made games built on Diamond, Pearl, Platinum, HeartGold or SoulSilver get their own names, sprites, map and boss teams, read once from the game file and kept): a companion read live from the game
+- In the monster-collecting series on Game Boy and Color (generations 1 and 2), GBA (generation 3, and fan-made games built on FireRed, LeafGreen or Emerald, such as Unbound: their own map, species, sprites, items and moves are read from the game file and kept, so nothing is set up by hand) DS (generations 4 and 5; fan-made games built on Diamond, Pearl, Platinum, HeartGold, SoulSilver, Black, White, Black 2 or White 2 get their own names, sprites, map and boss teams, read once from the game file and kept) and 3DS (read once from the game file, and from its mod when it has one): a companion read live from the game
 - Upright, it docks between the game and the controller and refreshes about once a second as you play; the **EOS** button (in place of Mic on DS) hides or shows it. On DS it stands in for the bottom screen: the button reads **Game** while it is open, and the real bottom screen comes back by itself for a battle and gives way again afterwards. Sideways, with an imported skin, or from Game info in the pause menu, it fills the screen while the game is paused
 - A header with where you are, your money and play time, and tabs:
   - Home: the team, the region map and the trainer card at a glance

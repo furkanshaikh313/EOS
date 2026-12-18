@@ -55,7 +55,7 @@ import java.util.concurrent.Executors;
 
 public final class LibraryActivity extends Activity {
     static final String PLAY_GAME = "org.delta.android.PLAY";
-    private static final int IMPORT = 1, ART = 2, BIOS = 3, SAVE_IN = 4, SAVE_OUT = 5, SKIN = 6, MICROPHONE = 7, BACK_UP = 8, RESTORE = 9;
+    private static final int IMPORT = 1, ART = 2, BIOS = 3, SAVE_IN = 4, SAVE_OUT = 5, SKIN = 6, MICROPHONE = 7, BACK_UP = 8, RESTORE = 9, MOD = 10;
     private static final long IMAGE_LIMIT = 12L * 1024 * 1024;
     private static final ExecutorService STORAGE = Executors.newSingleThreadExecutor();
     private static final ExecutorService ARTWORK = Executors.newFixedThreadPool(2);
@@ -264,10 +264,10 @@ public final class LibraryActivity extends Activity {
     private void preparePacks() {
         for (GameStore.Game game : games) {
             if (!PREPARED.add(game.id())) continue;
-            File rom = store.rom(game), pack = store.pack(game);
+            File rom = store.rom(game), pack = store.pack(game), threeDs = store.threeDsDirectory();
             PACKS.execute(() -> {
                 try {
-                    GamePacks.prepare(game.console(), rom, pack);
+                    GamePacks.prepare(game.console(), rom, pack, threeDs);
                 } catch (RuntimeException | OutOfMemoryError error) {
                     Logs.w("Could not prepare a game's data", error);
                 }
@@ -356,14 +356,33 @@ public final class LibraryActivity extends Activity {
 
     private void gameOptions(GameStore.Game game) {
         if (busy) return;
-        // A 3DS save is a folder that the core keeps for itself, so there is no single file to move.
+        // A 3DS save is a folder that the core keeps for itself, so there is no single file to move. A 3DS game can
+        // have a mod instead: a fan-made game's changed files.
         boolean saves = game.console() != Console.N3DS;
+        boolean modded = !saves && store.hasMod(game);
+        String[] items = saves ? new String[]{"Play", "Rename", "Change cover", "Import in-game save",
+                "Export in-game save", "Remove from library"}
+                : modded ? new String[]{"Play", "Rename", "Change cover", "Replace mod", "Remove mod", "Remove from library"}
+                : new String[]{"Play", "Rename", "Change cover", "Add a mod", "Remove from library"};
         new AlertDialog.Builder(this).setTitle(game.title())
-                .setItems(saves ? new String[]{"Play", "Rename", "Change cover", "Import in-game save",
-                        "Export in-game save", "Remove from library"}
-                        : new String[]{"Play", "Rename", "Change cover", "Remove from library"}, (dialog, which) -> {
+                .setItems(items, (dialog, which) -> {
                     selectedId = game.id();
-                    switch (saves || which < 3 ? which : 5) {
+                    if (!saves && which >= 3) {
+                        switch (items[which]) {
+                            case "Add a mod", "Replace mod" -> new AlertDialog.Builder(this).setTitle(items[which])
+                                    .setMessage("Choose the mod's ZIP: a fan-made version of this game, with a romfs or exefs folder"
+                                            + " inside. It replaces any mod this game has. Your saves are kept.")
+                                    .setNegativeButton("Cancel", null)
+                                    .setPositiveButton("Choose ZIP", (d, w) -> openDocument(MOD, "*/*", false)).show();
+                            case "Remove mod" -> new AlertDialog.Builder(this).setTitle("Remove mod?")
+                                    .setMessage("The game goes back to how the cartridge has it. Your saves are kept.")
+                                    .setNegativeButton("Cancel", null)
+                                    .setPositiveButton("Remove", (d, w) -> removeMod(game)).show();
+                            default -> which = 5;
+                        }
+                        if (which != 5) return;
+                    }
+                    switch (which) {
                         case 0 -> play(game);
                         case 1 -> rename(game);
                         case 2 -> openDocument(ART, "image/*", false);
@@ -391,6 +410,26 @@ public final class LibraryActivity extends Activity {
                                 }).show();
                     }
                 }).show();
+    }
+
+    private void removeMod(GameStore.Game game) {
+        setBusy(true);
+        STORAGE.execute(() -> {
+            String outcome = "Mod removed";
+            try {
+                store.removeMod(game);
+            } catch (Exception error) {
+                outcome = error.getMessage();
+            }
+            String message = outcome;
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                setBusy(false);
+                PREPARED.remove(game.id());
+                refresh();
+                toast(message);
+            });
+        });
     }
 
     private void rename(GameStore.Game game) {
@@ -642,7 +681,7 @@ public final class LibraryActivity extends Activity {
         if (uri == null || (request == BIOS ? bios == null : request != SKIN && game == null)) return;
         setBusy(true);
         STORAGE.execute(() -> {
-            String outcome;
+            String outcome, note = null;
             try {
                 switch (request) {
                     case SAVE_OUT -> {
@@ -653,6 +692,7 @@ public final class LibraryActivity extends Activity {
                         }
                     }
                     case ART -> installArtwork(game, uri);
+                    case MOD -> note = store.installMod(game, uri);
                     case SKIN -> {
                         String name = installSkin(uri);
                         runOnUiThread(() -> {
@@ -671,7 +711,7 @@ public final class LibraryActivity extends Activity {
                     }
                     default -> throw new IllegalArgumentException("Unknown file action");
                 }
-                outcome = request == SAVE_OUT ? "Save exported" : "File imported";
+                outcome = note != null ? note : request == SAVE_OUT ? "Save exported" : "File imported";
             } catch (Exception error) {
                 outcome = error.getMessage();
             }
@@ -679,6 +719,7 @@ public final class LibraryActivity extends Activity {
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
                 setBusy(false);
+                if (request == MOD) PREPARED.remove(game.id());
                 refresh();
                 toast(message);
             });

@@ -32,9 +32,16 @@ final class GamePacks {
 
     /**
      * Builds the pack of [rom] if its reader keeps one and it is missing or out of date. Returns at once
-     * for games without one. Runs on a background thread.
+     * for games without one. [threeDs] is the 3DS core's folder, where a 3DS game's mod is. Runs on a
+     * background thread.
      */
-    static void prepare(Console console, File rom, File pack) {
+    static void prepare(Console console, File rom, File pack, File threeDs) {
+        if (console == Console.N3DS) {
+            if (ThreeDsReader.detect(rom, threeDs, pack) instanceof ThreeDsReader reader && !GamePack.current(pack, ThreeDsReader.FORMAT)) {
+                reader.prepare();
+            }
+            return;
+        }
         if (console != Console.GBA && console != Console.DS) return;
         byte[] header = new byte[0x200];
         try (RandomAccessFile file = new RandomAccessFile(rom, "r")) {
@@ -49,6 +56,8 @@ final class GamePacks {
         } else {
             GameInfo reader = Gen4Reader.detect(header, rom, pack);
             if (reader instanceof Gen4Reader gen4 && !GamePack.current(pack, Gen4Reader.FORMAT)) gen4.prepare();
+            if (reader == null && Gen5Reader.detect(header, rom, pack) instanceof Gen5Reader gen5
+                    && !GamePack.current(pack, Gen5Reader.FORMAT)) gen5.prepare();
         }
     }
 

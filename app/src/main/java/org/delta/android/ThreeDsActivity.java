@@ -92,7 +92,7 @@ public final class ThreeDsActivity extends Activity {
         settings = getSharedPreferences("playback-3ds", MODE_PRIVATE);
         gameSettings = getSharedPreferences("game-" + game.id(), MODE_PRIVATE);
         skins = new SkinStore(this, game.console());
-        info = ThreeDsReader.detect(store.rom(game), store.threeDsDirectory());
+        info = ThreeDsReader.detect(store.rom(game), store.threeDsDirectory(), store.pack(game));
         if (info == null) Logs.i("3DS companion: not for this game");
         Logs.i("Opening a 3DS game" + (compatible() ? " with compatibility graphics" : ""));
         build();
