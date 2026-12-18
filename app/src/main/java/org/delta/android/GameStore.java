@@ -37,7 +37,7 @@ final class GameStore extends SQLiteOpenHelper {
     static final int MAX_STATE = 128 * 1024 * 1024;
     // Reserved save-state slots. Other slots belong to the user.
     static final String AUTO = "auto", AUTO_OLD = "auto2", UNDO = "undo", BACKUP = "backup-";
-    private static final int MAX_ARCHIVE_ENTRIES = 512;
+    private static final int MAX_ARCHIVE_ENTRIES = 512, MAX_MOD_ENTRIES = 100_000;
     private static final long MAX_ARCHIVE_BYTES = 1024L * 1024 * 1024;
     private static final long PROGRESS_STEP = 16L * 1024 * 1024, SPARE_SPACE = 300L * 1000 * 1000;
     private static final String PARTIAL = ".part", CIA = "A .cia game has to be installed on a 3DS first. Use a .3ds or .cci copy.";
@@ -203,7 +203,7 @@ final class GameStore extends SQLiteOpenHelper {
     private void importArchive(InputStream source, int[] counts, List<String> errors, LongConsumer progress) throws IOException {
         try (ZipInputStream zip = new ZipInputStream(source)) {
             long remaining = MAX_ARCHIVE_BYTES;
-            int entries = 0, supported = 0;
+            int entries = 0, supported = 0, sdFiles = 0;
             boolean cia = false;
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
@@ -219,6 +219,15 @@ final class GameStore extends SQLiteOpenHelper {
                 boolean large = console == Console.N3DS || install;
                 LimitedInput entryInput = new LimitedInput(zip, large ? Console.N3DS.maxSize() : Math.min(Console.DS.maxSize(), remaining));
                 cia |= install;
+                File sd = entry.isDirectory() || console != null || path.startsWith("__MACOSX/") || name.startsWith(".") ? null : sdCardFile(path);
+                if (sd != null) {
+                    // 3DS homebrew comes with files it reads from the SD card, such as its data, under "3ds/".
+                    LimitedInput sdInput = new LimitedInput(zip, Console.N3DS.maxSize());
+                    writeSdCardFile(sd, sdInput, progress);
+                    sdFiles++;
+                    zip.closeEntry();
+                    continue;
+                }
                 if (!entry.isDirectory() && !path.startsWith("__MACOSX/") && !name.startsWith(".") && console != null) {
                     supported++;
                     try {
@@ -233,12 +242,154 @@ final class GameStore extends SQLiteOpenHelper {
                 if (!large) remaining -= entryInput.count;
                 zip.closeEntry();
             }
-            if (supported == 0) throw new IOException(cia ? CIA : "No supported games in the ZIP");
+            if (sdFiles > 0) Logs.i("Import: put " + sdFiles + " files on the 3DS SD card");
+            if (supported == 0 && sdFiles > 0) errors.add(sdFiles + " files were put on the 3DS SD card, but there was no game in the ZIP.");
+            else if (supported == 0) throw new IOException(cia ? CIA : "No supported games in the ZIP");
         } catch (ZipException | EOFException error) {
             throw new IOException(String.valueOf(error.getMessage()).toLowerCase(Locale.ROOT).contains("encrypted")
                     ? "This ZIP has a password. Extract it first, then import the game inside."
                     : "This ZIP is damaged or incomplete.", error);
         }
+    }
+
+    /** The 3DS core's SD card, laid out as a 3DS's: its saves in "Nintendo 3DS", homebrew in "3ds". */
+    File sdCard() { return new File(threeDsDirectory(), "save/Azahar/sdmc"); }
+
+    /**
+     * Where a file of a homebrew ZIP goes on the 3DS SD card: one inside a "3ds" folder, at the top of the ZIP or
+     * one folder down, keeps its path from there. Null for any other file, and for any path that would leave the card.
+     */
+    File sdCardFile(String path) {
+        String[] parts = path.split("/");
+        for (int i = 0; i < Math.min(2, parts.length - 1); ++i) {
+            if (!parts[i].equalsIgnoreCase("3ds")) continue;
+            File out = new File(sdCard(), "3ds");
+            for (int j = i + 1; j < parts.length; ++j) {
+                String part = parts[j];
+                if (part.isEmpty() || part.equals(".") || part.equals("..") || part.indexOf('\\') >= 0 || part.indexOf(0) >= 0) return null;
+                out = new File(out, part);
+            }
+            return out;
+        }
+        return null;
+    }
+
+    private void writeSdCardFile(File target, InputStream input, LongConsumer progress) throws IOException {
+        File folder = target.getParentFile();
+        if (folder == null || !folder.isDirectory() && !folder.mkdirs() && !folder.isDirectory()) {
+            throw new IOException("Could not make a folder on the 3DS SD card");
+        }
+        File partial = new File(folder, target.getName() + PARTIAL);
+        try {
+            try (OutputStream out = new FileOutputStream(partial)) {
+                copyRom(input, out, Console.N3DS.maxSize(), partial, progress);
+            }
+            Files.move(partial.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(partial.toPath());
+        }
+    }
+
+    /** The folder of [game]'s mod, which the 3DS core reads in place of the cartridge's files; null when it is not a 3DS game. */
+    File modFolder(Game game) {
+        String id = game.console() == Console.N3DS ? ThreeDsReader.titleId(rom(game)) : null;
+        return id == null ? null : ThreeDsReader.modFolder(threeDsDirectory(), id);
+    }
+
+    boolean hasMod(Game game) {
+        File folder = modFolder(game);
+        String[] inside = folder == null ? null : folder.list();
+        return inside != null && inside.length > 0;
+    }
+
+    /**
+     * Puts the 3DS mod in the ZIP at [uri] in place of [game]'s mod, as the core and the companion read them: whatever
+     * is in a "romfs" or "exefs" folder keeps its path from there, wherever that folder is in the ZIP (such as under
+     * luma/titles/(title number)), and a lone code.ips, code.bps or code.bin goes in "exefs". Returns what to tell the
+     * player. The game's data pack is made again, from the mod.
+     */
+    synchronized String installMod(Game game, Uri uri) throws IOException {
+        String id = ThreeDsReader.titleId(rom(game));
+        if (id == null) throw new IOException("This game's title number could not be read, so a mod cannot be added.");
+        File folder = ThreeDsReader.modFolder(threeDsDirectory(), id);
+        File staging = new File(folder.getParentFile(), id + PARTIAL);
+        deleteTree(staging);
+        int count = 0, entries = 0;
+        String other = null;
+        try (InputStream source = open(uri); ZipInputStream zip = new ZipInputStream(source)) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (++entries > MAX_MOD_ENTRIES) throw new IOException("This mod has too many files.");
+                String path = entry.getName().replace('\\', '/');
+                if (entry.isDirectory() || path.startsWith("__MACOSX/")) continue;
+                String[] parts = path.split("/");
+                for (String part : parts) if (part.matches("[0-9A-Fa-f]{16}") && !part.equalsIgnoreCase(id)) other = part.toUpperCase(Locale.ROOT);
+                File target = modFile(staging, parts);
+                if (target == null) continue;
+                File parent = target.getParentFile();
+                if (parent == null || !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) throw new IOException("Could not make the mod's folders");
+                try (OutputStream out = new FileOutputStream(target)) {
+                    copyRom(new LimitedInput(zip, Console.N3DS.maxSize()), out, Console.N3DS.maxSize(), target, bytes -> {});
+                }
+                count++;
+                zip.closeEntry();
+            }
+        } catch (ZipException | EOFException error) {
+            deleteTree(staging);
+            throw new IOException("This ZIP is damaged or incomplete.", error);
+        } catch (IOException | RuntimeException error) {
+            deleteTree(staging);
+            throw error;
+        }
+        if (count == 0) {
+            deleteTree(staging);
+            throw new IOException("There is no romfs or exefs folder in this ZIP, so it is not a 3DS mod.");
+        }
+        deleteTree(folder);
+        if (!staging.renameTo(folder)) {
+            deleteTree(staging);
+            throw new IOException("Could not put the mod in place");
+        }
+        Files.deleteIfExists(pack(game).toPath());
+        Logs.i("Mod: " + count + " files for " + id + (other == null ? "" : ", made for " + other));
+        return "Mod added (" + count + " files)." + (other == null ? ""
+                : " It names another copy of the game (" + other + "), so it may not work with this one.");
+    }
+
+    /** Takes [game]'s mod away; the game's data pack is made again, from the cartridge. */
+    synchronized void removeMod(Game game) throws IOException {
+        File folder = modFolder(game);
+        if (folder != null) deleteTree(folder);
+        Files.deleteIfExists(pack(game).toPath());
+    }
+
+    /** Where a ZIP entry of a mod goes in [root], or null for one that is not part of it or would leave it. */
+    private static File modFile(File root, String[] parts) {
+        int from = -1;
+        for (int i = 0; i < parts.length - 1 && from < 0; ++i) {
+            if (parts[i].equalsIgnoreCase("romfs") || parts[i].equalsIgnoreCase("exefs")) from = i;
+        }
+        File out;
+        if (from >= 0) {
+            out = new File(root, parts[from].toLowerCase(Locale.ROOT));
+            from++;
+        } else if (parts[parts.length - 1].matches("(?i)code\\.(ips|bps|bin)")) {
+            out = new File(root, "exefs");
+            from = parts.length - 1;
+        } else return null;
+        for (int i = from; i < parts.length; ++i) {
+            String part = parts[i];
+            if (part.isEmpty() || part.equals(".") || part.equals("..") || part.indexOf(0) >= 0) return null;
+            out = new File(out, i == parts.length - 1 && from == parts.length - 1 ? part.toLowerCase(Locale.ROOT) : part);
+        }
+        return out;
+    }
+
+    private static void deleteTree(File file) throws IOException {
+        if (!file.exists()) return;
+        File[] inside = file.isDirectory() && !Files.isSymbolicLink(file.toPath()) ? file.listFiles() : null;
+        if (inside != null) for (File each : inside) deleteTree(each);
+        Files.deleteIfExists(file.toPath());
     }
 
     private static final class LimitedInput extends InputStream {

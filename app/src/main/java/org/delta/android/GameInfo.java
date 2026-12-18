@@ -195,7 +195,7 @@ abstract class GameInfo {
             case GBA -> Gen3Reader.detect(header, rom, pack);
             case DS -> {
                 GameInfo found = Gen4Reader.detect(header, rom, pack);
-                yield found != null ? found : Gen5Reader.detect(header, rom);
+                yield found != null ? found : Gen5Reader.detect(header, rom, pack);
             }
             default -> null;
         };

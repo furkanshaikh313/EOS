@@ -23,7 +23,8 @@ import java.util.Set;
  * public DeSmuME scripts (EverOddish's PokeStreamer-Tools). That the save sits in RAM in this order, and
  * how the battle engine keeps its own copy of each member, was described by SoulSync's live reader
  * (hildlabs/SoulSync); no code is taken from either. Names, types, base PP, places, party icons,
- * badges and the region map come from the player's own cartridge.
+ * badges and the region map come from the player's own cartridge, and are kept in the game's data pack
+ * ({@link GamePack}), built once in the background, so fan-made games built on these read as they are.
  */
 final class Gen5Reader extends GameInfo {
     private static final long RAM = 0x02000000L;
@@ -47,7 +48,10 @@ final class Gen5Reader extends GameInfo {
             "ABCD", "ABDC", "ACBD", "ACDB", "ADBC", "ADCB", "BACD", "BADC", "BCAD", "BCDA", "BDAC", "BDCA",
             "CABD", "CADB", "CBAD", "CBDA", "CDAB", "CDBA", "DABC", "DACB", "DBAC", "DBCA", "DCAB", "DCBA"};
 
-    private final File rom;
+    /** The version of what is read into the pack; a pack of another version is built again. */
+    static final String FORMAT = "gen5 v1";
+
+    private final File rom, packFile;
     /** Black 2 or White 2, whose later save blocks moved. */
     private final boolean sequel;
     /** Black or Black 2, where a few trainers differ from White's. */
@@ -59,7 +63,16 @@ final class Gen5Reader extends GameInfo {
     private long party = -1;
     private long[] partyPids = new long[0];
     private int[] partySpecies = new int[0];
-    private boolean loaded;
+    /** Set once the game's data is in, after everything it holds: read it before those. */
+    private volatile boolean loaded;
+    private boolean loading;
+    /** For the guide: the trainers, their teams and their names. */
+    private byte[][] trainerData, trainerTeams;
+    private String[] trainerNames;
+    /** The map's files as the cartridge has them, kept for the pack. */
+    private byte[] mapHeaders;
+    private byte[][] mapGraphics, mapTable;
+    private final List<String> notes = new ArrayList<>();
     private String[] species, moves, items, places;
     /** Per map: the number of its place name, from the map header table. */
     private int[] mapNames;
@@ -78,8 +91,9 @@ final class Gen5Reader extends GameInfo {
     /** The battle engine's copies of each member, from the last scan that found a battle. */
     private long[] battleCopies = new long[0];
 
-    private Gen5Reader(File rom, boolean sequel, boolean black, long knownParty) {
+    private Gen5Reader(File rom, File packFile, boolean sequel, boolean black, long knownParty) {
         this.rom = rom;
+        this.packFile = packFile;
         this.sequel = sequel;
         this.black = black;
         this.knownParty = knownParty;
@@ -91,7 +105,7 @@ final class Gen5Reader extends GameInfo {
      * By the game code at 0x0C: IRB Black, IRA White, IRE Black 2, IRD White 2. The fourth letter is the
      * language: O English, F French, D German, I Italian, S Spanish, K Korean. Japanese (J) is left out.
      */
-    static GameInfo detect(byte[] header, File rom) {
+    static GameInfo detect(byte[] header, File rom, File packFile) {
         String family = ascii(header, 0x0C, 3);
         char region = (char) header[0x0F];
         if ("OFDISK".indexOf(region) < 0) return null;
@@ -99,10 +113,10 @@ final class Gen5Reader extends GameInfo {
         // The first party record in the English releases, as public RAM scripts give it; 8 before it is
         // the block. Other releases are found by searching.
         return switch (family) {
-            case "IRB" -> new Gen5Reader(rom, false, true, english ? 0x022349B4L - 8 : -1);
-            case "IRA" -> new Gen5Reader(rom, false, false, english ? 0x022349D4L - 8 : -1);
-            case "IRE" -> new Gen5Reader(rom, true, true, english ? 0x0221E3ECL - 8 : -1);
-            case "IRD" -> new Gen5Reader(rom, true, false, english ? 0x0221E42CL - 8 : -1);
+            case "IRB" -> new Gen5Reader(rom, packFile, false, true, english ? 0x022349B4L - 8 : -1);
+            case "IRA" -> new Gen5Reader(rom, packFile, false, false, english ? 0x022349D4L - 8 : -1);
+            case "IRE" -> new Gen5Reader(rom, packFile, true, true, english ? 0x0221E3ECL - 8 : -1);
+            case "IRD" -> new Gen5Reader(rom, packFile, true, false, english ? 0x0221E42CL - 8 : -1);
             default -> null;
         };
     }
@@ -630,16 +644,12 @@ final class Gen5Reader extends GameInfo {
      * leader has one of their own.)
      */
     private synchronized void loadGuide() {
-        if (guideLoaded) return;
+        if (guideLoaded || !load()) return;
         guideLoaded = true;
-        load();
         if (species == null) return;
-        try (RandomAccessFile file = new RandomAccessFile(rom, "r")) {
-            Cartridge cart = new Cartridge(file);
-            byte[][] data = cart.narc(sequel ? "a/0/9/1" : "a/0/9/2");
-            byte[][] teams = cart.narc(sequel ? "a/0/9/2" : "a/0/9/3");
-            byte[][] text = cart.narc("a/0/0/2");
-            String[] names = text == null ? null : messages(text, sequel ? 382 : 190, 300);
+        try {
+            byte[][] data = trainerData, teams = trainerTeams;
+            String[] names = trainerNames;
             if (data == null || teams == null || data.length != teams.length || data.length < 0x250) return;
             Map<Integer, Boss> found = new HashMap<>();
             for (Plan plan : plans()) {
@@ -662,7 +672,7 @@ final class Gen5Reader extends GameInfo {
                 }
             }
             bossTeams.putAll(found);
-        } catch (IOException | RuntimeException error) {
+        } catch (RuntimeException error) {
             Logs.w("Could not read the game's trainers", error);
         }
     }
@@ -799,38 +809,139 @@ final class Gen5Reader extends GameInfo {
      * (64), places 89 (109), as the Universal Randomizer's offsets table gives them for every release
      * but the Japanese. Base data a/0/1/6, moves a/0/2/1, map headers a/0/1/2, party icons a/0/0/7.
      */
-    private synchronized void load() {
-        if (loaded) return;
-        loaded = true;
+    /**
+     * Whether the game's data is in. Reads come from the emulator's side, so the first call starts getting it on a
+     * thread of its own (from the pack, or building that); until then the screens show what they show for an
+     * unreadable game.
+     */
+    private boolean load() {
+        if (loaded) return true;
+        synchronized (this) {
+            if (loading) return loaded;
+            loading = true;
+        }
+        Thread thread = new Thread(() -> {
+            GamePack pack = null;
+            try {
+                pack = prepare();
+            } catch (RuntimeException | OutOfMemoryError error) {
+                Logs.w("Could not prepare the game's data", error);
+            }
+            synchronized (Gen5Reader.this) {
+                if (pack != null) restore(pack);
+                loaded = true;
+            }
+        }, "game-data");
+        thread.setPriority(Thread.MIN_PRIORITY);
+        thread.setDaemon(true);
+        thread.start();
+        return false;
+    }
+
+    /** The game's data pack: the one kept, else built from the cartridge now. Not on the emulator's side. */
+    GamePack prepare() {
+        return GamePacks.get(packFile, FORMAT, () -> {
+            Gen5Reader builder = new Gen5Reader(rom, packFile, sequel, black, knownParty);
+            return builder.readCartridge() ? builder.pack() : null;
+        });
+    }
+
+    /**
+     * Message archive a/0/0/2: species names in file 70 (90 in the sequels), moves 203 (403), items 54
+     * (64), places 89 (109), trainer names 190 (382), as the Universal Randomizer's offsets table gives
+     * them for every release but the Japanese. Base data a/0/1/6, moves a/0/2/1, map headers a/0/1/2,
+     * party icons a/0/0/7, trainers a/0/9/2 and a/0/9/3 (a/0/9/1 and a/0/9/2 in the sequels). False
+     * when not even the species names are there.
+     */
+    private boolean readCartridge() throws IOException {
         try (RandomAccessFile file = new RandomAccessFile(rom, "r")) {
             Cartridge cart = new Cartridge(file);
             byte[][] text = cart.narc("a/0/0/2");
-            if (text != null) {
-                species = messages(text, sequel ? 90 : 70, LAST_SPECIES + 1);
-                moves = messages(text, sequel ? 403 : 203, 559);
-                items = messages(text, sequel ? 64 : 54, 600);
-                places = messages(text, sequel ? 109 : 89, 100);
-            }
+            if (text == null) return false;
+            species = messages(text, sequel ? 90 : 70, LAST_SPECIES + 1);
+            if (species == null) return false;
+            moves = messages(text, sequel ? 403 : 203, 559);
+            items = messages(text, sequel ? 64 : 54, 600);
+            places = messages(text, sequel ? 109 : 89, 100);
+            trainerNames = messages(text, sequel ? 382 : 190, 300);
             byte[][] base = cart.narc("a/0/1/6");
-            if (base != null && base.length > LAST_SPECIES && base[1].length >= 0x22 && base[1][0] == 45
-                    && base[1][1] == 49 && base[1][5] == 65 && base[1][6] == 11 && base[1][7] == 3) {
+            // A fan-made game may change any species' numbers, so only the records' shape is checked: one for each
+            // species, long enough, with real types.
+            if (base != null && base.length > LAST_SPECIES && base[1].length >= 0x22 && (base[1][6] & 0xFF) < TYPES5.length
+                    && (base[1][7] & 0xFF) < TYPES5.length) {
                 personal = base;
             }
             basePp = basePp(cart.narc("a/0/2/1"));
             byte[][] headers = cart.narc("a/0/1/2");
             if (headers != null && headers.length > 0 && places != null) {
-                byte[] table = headers[0];
-                int[] names = new int[table.length / 48];
-                for (int i = 0; i < names.length; ++i) names[i] = table[48 * i + 26] & 0xFF;
-                mapNames = names;
-                regionMap = UnovaMap.from(cart.narc(sequel ? "a/0/8/4" : "a/0/8/5"), cart.narc(sequel ? "a/0/8/5" : "a/0/8/6"), table, places);
+                mapHeaders = headers[0];
+                mapGraphics = cart.narc(sequel ? "a/0/8/4" : "a/0/8/5");
+                mapTable = cart.narc(sequel ? "a/0/8/5" : "a/0/8/6");
             }
             badgeArt = sequel ? badges(cart.narc("a/0/3/9"), 68, 52, 31, 4) : badges(cart.narc("a/0/4/0"), 53, 45, 27, 2);
             loadIcons(cart);
-        } catch (IOException | RuntimeException error) {
-            Logs.w("Could not read the game's files", error);
-        } catch (OutOfMemoryError error) {
-            Logs.w("Not enough memory to read the game's files");
+            trainerData = cart.narc(sequel ? "a/0/9/1" : "a/0/9/2");
+            trainerTeams = cart.narc(sequel ? "a/0/9/2" : "a/0/9/3");
+        }
+        return true;
+    }
+
+    /** Everything read, as a pack. */
+    private GamePack pack() {
+        GamePack pack = new GamePack(FORMAT);
+        pack.putText("species.txt", species);
+        pack.putText("moves.txt", moves);
+        pack.putText("items.txt", items);
+        pack.putText("places.txt", places);
+        pack.putFiles("personal.files", personal);
+        pack.put("move-pp.bin", basePp);
+        pack.put("map-headers.bin", mapHeaders);
+        pack.putFiles("map-graphics.files", mapGraphics);
+        pack.putFiles("map-table.files", mapTable);
+        pack.putIcons("badges.i32", badgeArt);
+        if (icons != null) {
+            pack.putFiles("icons.files", icons);
+            pack.put("icon-palettes.bin", iconPalettes);
+            pack.put("icon-palette-index.bin", paletteIndex);
+        }
+        pack.putFiles("trainers.files", trainerData);
+        pack.putFiles("trainer-teams.files", trainerTeams);
+        pack.putText("trainer-names.txt", trainerNames);
+        notes.add(species.length + " species names, " + (moves == null ? 0 : moves.length) + " moves, "
+                + (items == null ? 0 : items.length) + " items, " + (places == null ? 0 : places.length) + " places");
+        notes.add("base data " + (personal != null) + ", icons " + (icons != null) + ", map " + (mapGraphics != null)
+                + ", badges " + (badgeArt != null) + ", trainers " + (trainerData == null ? 0 : trainerData.length));
+        pack.putText("notes.txt", notes.toArray(new String[0]));
+        return pack;
+    }
+
+    /** Takes in what [pack] holds, and draws the map from it. */
+    private void restore(GamePack pack) {
+        species = pack.text("species.txt");
+        moves = pack.text("moves.txt");
+        items = pack.text("items.txt");
+        places = pack.text("places.txt");
+        personal = pack.files("personal.files");
+        basePp = pack.bytes("move-pp.bin");
+        badgeArt = pack.icons("badges.i32");
+        icons = pack.files("icons.files");
+        iconPalettes = pack.bytes("icon-palettes.bin");
+        paletteIndex = pack.bytes("icon-palette-index.bin");
+        if (icons == null || iconPalettes == null || paletteIndex == null) icons = null;
+        else paletteCount = iconPalettes.length / 32;
+        trainerData = pack.files("trainers.files");
+        trainerTeams = pack.files("trainer-teams.files");
+        trainerNames = pack.text("trainer-names.txt");
+        byte[] table = pack.bytes("map-headers.bin");
+        if (table != null && places != null) {
+            int[] names = new int[table.length / 48];
+            for (int i = 0; i < names.length; ++i) names[i] = table[48 * i + 26] & 0xFF;
+            mapNames = names;
+            try {
+                regionMap = UnovaMap.from(pack.files("map-graphics.files"), pack.files("map-table.files"), table, places);
+            } catch (RuntimeException error) {
+                Logs.w("Could not draw the region map", error);
+            }
         }
     }
 
