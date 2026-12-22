@@ -30,7 +30,7 @@ import java.util.Map;
  */
 final class Gen3Data {
     /** Changes whenever what is read changes, so packs built before are built again. */
-    static final String FORMAT = "gen3 v1";
+    static final String FORMAT = "gen3 v6";
     static final long ROM = 0x08000000L;
 
     enum Engine { RUBY_SAPPHIRE, EMERALD, FIRERED_LEAFGREEN }
@@ -52,9 +52,20 @@ final class Gen3Data {
     int flags = -1, money = -1, key = -1, badgeFlag = -1, clearFlag = -1, dex = -1, dexCount;
     /** Where gMain keeps its in-battle bit, as a byte offset. */
     int inBattle = -1;
-    /** The bag's pockets as the game shows them: names, and their offsets and slot counts in the first save block. */
+    /**
+     * The bag's pockets as the game shows them: names, and their offsets and slot counts in the first save block,
+     * or, where the game keeps the bag elsewhere in memory, their addresses there ({@link #absolute}).
+     */
     String[] pocketNames;
     int[] pocketOffsets, pocketSizes;
+    /**
+     * Where a game that moved its bag out of the first save block keeps the dex instead: its two flag arrays at
+     * this offset there, each this many bytes; -1 for the second save block's own dex.
+     */
+    int dexFlags = -1, dexFlagBytes;
+
+    /** Whether a pocket's place is an address in memory rather than an offset in the first save block. */
+    static boolean absolute(int place) { return place >= 0x02000000; }
 
     String[] species, moves, items, places;
     /** The section number of places[0]. */
@@ -99,6 +110,10 @@ final class Gen3Data {
             data.firstSection = layout[8];
             data.speciesCount = layout[9];
             data.eggSpecies = layout.length > 10 ? layout[10] : -1;
+            if (layout.length > 12) {
+                data.dexFlags = layout[11];
+                data.dexFlagBytes = layout[12];
+            }
         }
         data.pocketNames = pack.text("pockets.txt");
         data.pocketOffsets = pack.ints("pocket-offsets.i32");
@@ -134,7 +149,7 @@ final class Gen3Data {
         for (int i = 0; i < RAM.length; ++i) memory[i] = RAM[i] + " " + (ram[i] == 0 ? "not found" : Long.toHexString(ram[i]));
         pack.putText("memory.txt", memory);
         pack.putInts("save.i32", new int[] {flags, money, key, badgeFlag, clearFlag, dex, dexCount, inBattle, firstSection,
-                speciesCount, eggSpecies});
+                speciesCount, eggSpecies, dexFlags, dexFlagBytes});
         pack.putText("pockets.txt", pocketNames);
         pack.putInts("pocket-offsets.i32", pocketOffsets);
         pack.putInts("pocket-sizes.i32", pocketSizes);
@@ -185,6 +200,7 @@ final class Gen3Data {
         data.readSaveLayout(rom);
         data.readPlaces(rom);
         data.readTables(rom);
+        data.readMovedDex();
         return data;
     }
 
@@ -282,17 +298,46 @@ final class Gen3Data {
     }
 
     /**
-     * gItems: 44-byte entries with the name first, entry 0 "????????" and unnamed. Read on while the name
-     * ends inside its 14 bytes and the description is a pointer into the cartridge.
+     * gItems: entries with the name first, entry 0 "????????" and unnamed. The original games' are 44 bytes with
+     * a 14-byte name and the description's pointer at 20; games rebuilt from the decompilation may have longer
+     * entries and names (48 and 20), so the size, the name's length and where the pointer is are found from the
+     * first entries. Read on while the name ends inside its length and the description is a pointer.
      */
     private static String[] items(byte[] rom, int at) {
+        int[] layout = itemLayout(rom, at);
+        if (layout == null) return null;
+        int size = layout[0], name = layout[1], description = layout[2];
         List<String> out = new ArrayList<>();
-        for (int e = at; e + ITEM_SIZE <= rom.length && out.size() < 3000; e += ITEM_SIZE) {
-            if (!terminated(rom, e, ITEM_NAME) || (out.size() > 0 && u32(rom, e + 20) != 0 && offset(rom, e + 20) < 0)) break;
-            out.add(text(rom, e, ITEM_NAME));
+        for (int e = at; e + size <= rom.length && out.size() < 3000; e += size) {
+            if (!terminated(rom, e, name) || (out.size() > 0 && u32(rom, e + description) != 0 && offset(rom, e + description) < 0)) break;
+            out.add(text(rom, e, name));
         }
         return out.size() < 2 ? null : out.toArray(new String[0]);
     }
+
+    /** The item entries' size, name length and description offset, by entries 1 to 4; null when none fits. */
+    private static int[] itemLayout(byte[] rom, int at) {
+        for (int size : new int[] {ITEM_SIZE, 48, 52, 56, 40}) {
+            for (int name : new int[] {20, ITEM_NAME}) {
+                if (name + 4 > size) continue;
+                boolean named = true;
+                for (int k = 1; k <= 4 && named; ++k) {
+                    int e = at + k * size;
+                    named = terminated(rom, e, name) && letter(rom[e] & 0xFF);
+                }
+                if (!named) continue;
+                for (int description = (name + 3) & ~3; description + 4 <= size; description += 4) {
+                    boolean pointed = true;
+                    for (int k = 1; k <= 4 && pointed; ++k) pointed = pointer(rom, at + k * size + description);
+                    if (pointed) return new int[] {size, name, description};
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Whether a character in the games' alphabet is a letter. */
+    private static boolean letter(int c) { return c >= 0xBB && c <= 0xEE; }
 
     /** Ruby and Sapphire: the item table found by its first ball. */
     private static String[] findItems(byte[] rom) {
@@ -543,8 +588,8 @@ final class Gen3Data {
         dexCount = (int) u32(rom, 0x170);
         clearFlag = (int) u32(rom, 0x1DC);
         int pc = (int) u32(rom, 0x1EC), pcCount = rom[0x1E9] & 0xFF;
-        money = pc - 8;
-        key = kanto ? (int) u32(rom, 0x188) - 4 : 0xAC;
+        money = kanto ? kantoMoney(rom, pc) : pc - 8;
+        key = kanto ? kantoKey(rom, (int) u32(rom, 0x188) - 4) : 0xAC;
         badgeFlag = kanto ? clearFlag - 12 : clearFlag + 3;
         inBattle = 0x439;
         int[] sizes = new int[5], offsets = new int[5];
@@ -563,7 +608,93 @@ final class Gen3Data {
             pocketSizes[p] = sizes[order[p]];
         }
         notes.add("save layout from the header: flags 0x" + Integer.toHexString(flags) + ", money 0x" + Integer.toHexString(money)
-                + ", bag " + java.util.Arrays.toString(sizes) + ", dex of " + dexCount);
+                + (key < 0 ? " (plain)" : "") + ", bag " + java.util.Arrays.toString(sizes) + ", dex of " + dexCount);
+        if (kanto) movedBag(rom, pc + 4 * pcCount);
+    }
+
+    /** Where the bag was in the first save block, for a game that moved it out; -1 for the others. */
+    private int bagWas = -1;
+
+    /**
+     * Some games built on FireRed's engine (Unbound among them) keep a far larger bag in free memory and give
+     * the game a table of its pockets: five pairs of an address and a slot count, in the save's pocket order,
+     * each pocket starting where the one before ends. Their dex then takes the bag's old place.
+     */
+    private void movedBag(byte[] rom, int was) {
+        int found = -1;
+        for (int at = 0; at + 40 <= rom.length; at += 4) {
+            boolean fits = true;
+            for (int p = 0; p < 5 && fits; ++p) {
+                long address = u32(rom, at + 8 * p), slots = u32(rom, at + 8 * p + 4);
+                fits = address >= 0x02000000L && address < 0x02040000L && slots > 0 && slots <= 1000
+                        && (p == 4 || u32(rom, at + 8 * p + 8) == address + 4 * slots);
+            }
+            if (!fits) continue;
+            if (found >= 0) return; // Two such tables: not sure which.
+            found = at;
+        }
+        if (found < 0) return;
+        for (int p = 0; p < 5; ++p) {
+            pocketOffsets[p] = (int) u32(rom, found + 8 * KANTO_ORDER[p]);
+            pocketSizes[p] = (int) u32(rom, found + 8 * KANTO_ORDER[p] + 4);
+        }
+        bagWas = was;
+        notes.add("bag moved to " + Integer.toHexString(pocketOffsets[0]) + ", pockets " + java.util.Arrays.toString(pocketSizes));
+    }
+
+    /**
+     * A game that moved its bag keeps its larger dex where the bag was: the two flag arrays one after the other,
+     * each at least long enough for its national dex (one bit a number, and a spare byte); the reader finds how
+     * long. The national dex counts them.
+     */
+    private void readMovedDex() {
+        if (bagWas < 0 || national == null) return;
+        int highest = 0;
+        for (int n : national) if (n <= 2000) highest = Math.max(highest, n);
+        if (highest <= dexCount) return;
+        dexCount = highest;
+        dexFlags = bagWas;
+        dexFlagBytes = highest / 8 + 1;
+        notes.add("dex of " + highest + " where the bag was");
+    }
+
+    /**
+     * Where a Kanto game keeps its money: just before the PC's items, at the offset its code adds to the
+     * first save block most often (FireRed's coins and registered item sit between the two; games rebuilt
+     * from the decomp may keep more there).
+     */
+    private static int kantoMoney(byte[] rom, int pc) {
+        int best = pc - 8, bestCount = 0;
+        for (int at = pc - 0x20; at < pc; at += 4) {
+            int count = offsetBuilds(rom, at >> 2, 2);
+            if (count > bestCount) {
+                best = at;
+                bestCount = count;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * FireRed scrambles money and bag counts with a key ending the second save block, and its code
+     * reaches for that key often; a game that does not (some rebuilt from the decomp keep them plain)
+     * gets no key.
+     */
+    private static int kantoKey(byte[] rom, int key) {
+        return key % 16 == 0 && key >> 4 < 256 && offsetBuilds(rom, key >> 4, 4) < 8 ? -1 : key;
+    }
+
+    /** How often the code builds a number as {@code movs rN, #imm} then {@code lsls rN, rN, #shift}. */
+    private static int offsetBuilds(byte[] rom, int imm, int shift) {
+        if (imm <= 0 || imm > 255) return 0;
+        int count = 0;
+        for (int i = 0; i + 3 < rom.length; i += 2) {
+            int r = rom[i + 1] & 0xFF;
+            if ((rom[i] & 0xFF) != imm || (r & 0xF8) != 0x20) continue;
+            r &= 7;
+            if ((rom[i + 2] & 0xFF) == (((shift << 6) | (r << 3) | r) & 0xFF) && (rom[i + 3] & 0xFF) == shift >> 2) count++;
+        }
+        return count;
     }
 
     // --- places and the region map ---
@@ -591,11 +722,41 @@ final class Gen3Data {
             }
             if (out.size() >= 8) places = out.toArray(new String[0]);
         }
+        if (places == null) places = kantoNames(rom);
         int[] screens = new int[4];
         for (int s = 0; s < 4; ++s) screens[s] = anchored("screen" + s, 4);
         kantoMap = KantoMap.from(rom, anchored("mapPalette", 160), anchored("mapTiles", 4), screens,
                 anchored("mapSevii", 90), anchored("corners", 4), anchored("sizes", 4),
                 anchored("heroHead", 4), anchored("heroPalette", 32), anchored("heroineHead", 4), anchored("heroinePalette", 32));
+        if (kantoMap == null && places != null) {
+            int[] at = KantoMap.findByData(rom, firstSection);
+            if (at != null) {
+                kantoMap = KantoMap.from(rom, at[0], at[1], new int[] {at[2], at[3], at[4], at[5]}, -1, at[6], at[7],
+                        at[8], at[9], at[10], at[11]);
+                if (kantoMap != null) notes.add("map found by its data");
+            }
+        }
+    }
+
+    /**
+     * The section names when the code that reads them was not found (a game rebuilt from the decompilation): the
+     * table of pointers to names whose first two are Pallet Town and Viridian City, as the sections start in
+     * every game on FireRed's engine, in capitals or not.
+     */
+    private String[] kantoNames(byte[] rom) {
+        for (int at = 0; at + 8 <= rom.length; at += 4) {
+            int first = offset(rom, at);
+            if (first < 0 || !text(rom, first, 24).equalsIgnoreCase("Pallet Town")) continue;
+            int second = offset(rom, at + 4);
+            if (second < 0 || !text(rom, second, 24).equalsIgnoreCase("Viridian City")) continue;
+            List<String> out = new ArrayList<>();
+            for (int e = at; e + 4 <= rom.length && out.size() < 256 - firstSection && pointer(rom, e); e += 4) {
+                out.add(text(rom, offset(rom, e), 24));
+            }
+            notes.add("places found by their names");
+            return out.toArray(new String[0]);
+        }
+        return null;
     }
 
     /** Emerald's engine: gRegionMapEntries (8 bytes: x, y, width, height, name pointer) names the sections from 0. */
@@ -644,12 +805,12 @@ final class Gen3Data {
     private void readTables(byte[] rom) {
         national = findNational(rom, speciesCount);
         String first = places == null || places.length == 0 ? null : places[0];
-        if (engine == Engine.FIRERED_LEAFGREEN && "PALLET TOWN".equals(first)) {
+        if (engine == Engine.FIRERED_LEAFGREEN && "PALLET TOWN".equalsIgnoreCase(first)) {
             regional = new int[151];
             for (int i = 0; i < 151; ++i) regional[i] = i + 1;
         } else if (engine != Engine.FIRERED_LEAFGREEN) {
             // Games built on these may keep the order but not the region; a wrong order is worse than none.
-            regional = "LITTLEROOT TOWN".equals(first) ? findHoennOrder(rom) : null;
+            regional = "LITTLEROOT TOWN".equalsIgnoreCase(first) ? findHoennOrder(rom) : null;
         }
         experience = findExperience(rom);
         if (engine != Engine.RUBY_SAPPHIRE) badges = findBadges(rom, engine == Engine.FIRERED_LEAFGREEN);
@@ -778,9 +939,9 @@ final class Gen3Data {
      */
     private void readBosses(byte[] rom) {
         String first = places == null || places.length == 0 ? null : places[0];
-        if (engine == Engine.FIRERED_LEAFGREEN && "PALLET TOWN".equals(first)) road = "kanto";
-        else if (engine == Engine.EMERALD && "LITTLEROOT TOWN".equals(first)) road = "hoenn";
-        else if (engine == Engine.RUBY_SAPPHIRE && "LITTLEROOT TOWN".equals(first)) road = "ruby";
+        if (engine == Engine.FIRERED_LEAFGREEN && "PALLET TOWN".equalsIgnoreCase(first)) road = "kanto";
+        else if (engine == Engine.EMERALD && "LITTLEROOT TOWN".equalsIgnoreCase(first)) road = "hoenn";
+        else if (engine == Engine.RUBY_SAPPHIRE && "LITTLEROOT TOWN".equalsIgnoreCase(first)) road = "ruby";
         if (road == null) return;
         int[] ids = road.equals("kanto") ? KANTO_BOSSES : HOENN_BOSSES;
         int needed = 0;

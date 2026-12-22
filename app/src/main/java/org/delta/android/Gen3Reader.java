@@ -12,6 +12,11 @@ import java.util.List;
  * out once by {@link Gen3Data} and kept in the game's data pack; this class reads the running game's
  * memory with it. Records are encrypted and shuffled by the documented Gen 3 format, and each must pass
  * the game's own checksum, so a wrong address shows nothing rather than nonsense.
+ *
+ * A game rebuilt from the decompilation may have none of the original code EOS finds its addresses by. Then
+ * the running game is searched instead ({@link #searchLive}): the party by its records' checksums, the
+ * second save block by the player's name and number, the cells that point to the save blocks beside it, and
+ * the map's header by its shape.
  */
 final class Gen3Reader extends GameInfo {
     private static final int MON_SIZE = 100;
@@ -95,36 +100,213 @@ final class Gen3Reader extends GameInfo {
         }
     }
 
+    /** The address [which] as the cartridge gave it, else as found in the running game (0 for neither). */
     private long address(int which) {
         Gen3Data found = data();
-        return found == null ? 0 : found.ram[which];
+        if (found == null) return 0;
+        if (found.ram[which] != 0) return found.ram[which];
+        return switch (which) {
+            case Gen3Data.PARTY -> liveParty;
+            case Gen3Data.SAVE_BLOCK_1 -> liveBlock1;
+            case Gen3Data.SAVE_BLOCK_2 -> liveBlock2;
+            case Gen3Data.STORAGE -> liveStorage;
+            case Gen3Data.MAP_HEADER -> liveMapHeader;
+            default -> 0;
+        };
     }
 
     @Override Team team(Memory memory) {
+        searchLive(memory);
         long party = address(Gen3Data.PARTY), count = address(Gen3Data.PARTY_COUNT);
-        if (party == 0 || count == 0) return unreadable();
-        byte[] counted = memory.read(count, 1);
-        if (counted == null) return unreadable();
-        int size = counted[0] & 0xFF;
-        if (size == 0) return noTeam();
-        if (size > PARTY_SIZE) return unreadable();
+        if (party == 0) return unreadable();
+        int size = PARTY_SIZE;
+        // Found live, the party has no count beside it: it is as long as its records pass their checksums.
+        if (count != 0) {
+            byte[] counted = memory.read(count, 1);
+            if (counted == null) return unreadable();
+            size = counted[0] & 0xFF;
+            if (size == 0) return noTeam();
+            if (size > PARTY_SIZE) return unreadable();
+        }
         byte[] raw = memory.read(party, size * MON_SIZE);
         if (raw == null) return unreadable();
         List<Member> members = new ArrayList<>();
         for (int i = 0; i < size; ++i) {
             Member member = decode(raw, i * MON_SIZE, false);
             // A wrong address fails the game's own checksum.
-            if (member == null) return members.isEmpty() ? unreadable() : new Team(members, null);
+            if (member == null) break;
             members.add(member);
         }
-        return new Team(members, null);
+        if (members.isEmpty() && count == 0) {
+            // A party found live that no longer reads was a copy, or the game was reset: look again.
+            if (++liveMisses >= 3) liveParty = 0;
+            return unreadable();
+        }
+        liveMisses = 0;
+        return members.isEmpty() ? unreadable() : new Team(members, null);
+    }
+
+    // --- addresses found in the running game ---
+
+    private static final long EWRAM = 0x02000000L, IWRAM = 0x03000000L, LIVE_SEARCH_EVERY = 3_000_000_000L;
+    private static final int EWRAM_SIZE = 0x40000, IWRAM_SIZE = 0x8000, COPY_WITHIN = 0x200;
+    /** The party, the cells that point to the save blocks and the boxes, and the map's header, found live; 0 until found. */
+    private long liveParty, liveBlock1, liveBlock2, liveStorage, liveMapHeader, lastLiveSearch;
+    private int liveMisses;
+    private String liveLogged;
+
+    /**
+     * For a game whose code did not give the addresses: looks for them in the running game, at most every 3
+     * seconds until found. The party is a run of up to six 100-byte records that pass the game's checksum. The
+     * second save block starts with the player's name, gender and number, the original trainer of the party;
+     * the first save block keeps a copy of the party near its start, which tells it from the live one; the cells
+     * that point to them lie beside each other in IWRAM, with the boxes' pointer next to them. The map's header
+     * is a copy of the cartridge's: four pointers into it, then the music, the layout and a section the game has.
+     */
+    private synchronized void searchLive(Memory memory) {
+        Gen3Data d = data();
+        if (d == null) return;
+        boolean party = d.ram[Gen3Data.PARTY] == 0 && liveParty == 0, blocks = d.ram[Gen3Data.SAVE_BLOCK_2] == 0 && liveBlock2 == 0;
+        boolean header = d.ram[Gen3Data.MAP_HEADER] == 0 && liveMapHeader == 0 && d.places != null;
+        if (!party && !blocks && !header) return;
+        long now = System.nanoTime();
+        if (lastLiveSearch != 0 && now - lastLiveSearch < LIVE_SEARCH_EVERY) return;
+        lastLiveSearch = now;
+        byte[] ewram = memory.read(EWRAM, EWRAM_SIZE), iwram = memory.read(IWRAM, IWRAM_SIZE);
+        if (ewram == null || iwram == null) return;
+        List<int[]> runs = new ArrayList<>();
+        for (int at = 0; at + MON_SIZE <= ewram.length; at += 4) {
+            if (!record(ewram, at) || at >= MON_SIZE && record(ewram, at - MON_SIZE)) continue;
+            int length = 1;
+            while (length < PARTY_SIZE && at + (length + 1) * MON_SIZE <= ewram.length && record(ewram, at + length * MON_SIZE)) ++length;
+            runs.add(new int[] {at, length});
+        }
+        long block1 = 0, block2 = 0;
+        if (blocks || party) {
+            long[] found = saveBlocks(ewram, iwram, runs);
+            if (found != null) {
+                if (blocks) {
+                    liveBlock1 = found[0];
+                    liveBlock2 = found[1];
+                    liveStorage = found[2];
+                }
+                block1 = found[3];
+                block2 = found[4];
+            }
+        }
+        if (party) {
+            List<int[]> live = new ArrayList<>();
+            for (int[] run : runs) {
+                long at = EWRAM + run[0];
+                if (block1 != 0 && at >= block1 && at < block1 + COPY_WITHIN) continue;
+                if (block2 != 0 && Gen3Data.u32(ewram, run[0] + 4) != Gen3Data.u32(ewram, (int) (block2 - EWRAM) + 0x0A)) continue;
+                live.add(run);
+            }
+            // The live party and the copy in the first save block start with the same member after a save.
+            int[] pick = live.size() == 1 ? live.get(0) : null;
+            if (pick == null && block1 != 0) {
+                for (int[] run : runs) {
+                    long at = EWRAM + run[0];
+                    if (at < block1 || at >= block1 + COPY_WITHIN) continue;
+                    for (int[] other : live) if (Gen3Data.u32(ewram, other[0]) == Gen3Data.u32(ewram, run[0])) pick = other;
+                }
+            }
+            if (pick != null) liveParty = EWRAM + pick[0];
+        }
+        if (header) liveMapHeader = mapHeader(ewram, d);
+        String found = "party " + hex(liveParty) + ", save blocks " + hex(liveBlock1) + " " + hex(liveBlock2)
+                + ", boxes " + hex(liveStorage) + ", map header " + hex(liveMapHeader);
+        if (!found.equals(liveLogged)) Logs.i("Game data: found live: " + found + " (" + runs.size() + " runs of records)");
+        liveLogged = found;
+    }
+
+    private static String hex(long value) { return value == 0 ? "none" : Long.toHexString(value); }
+
+    /** Whether a party record that passes the game's checksum, with a level and HP, is at [off]. */
+    private static boolean record(byte[] raw, int off) {
+        long personality = Gen3Data.u32(raw, off), otId = Gen3Data.u32(raw, off + 4);
+        int stored = Gen3Data.u16(raw, off + 28), level = raw[off + 84] & 0xFF;
+        int hp = Gen3Data.u16(raw, off + 86), maxHp = Gen3Data.u16(raw, off + 88);
+        if (personality == 0 && otId == 0 || stored == 0 || level < 1 || level > 100 || maxHp == 0 || hp > maxHp) return false;
+        long key = personality ^ otId;
+        int sum = 0;
+        for (int i = 0; i < 12; ++i) {
+            long word = (Gen3Data.u32(raw, off + 0x20 + i * 4) ^ key) & 0xFFFFFFFFL;
+            sum = (sum + (int) (word & 0xFFFF) + (int) (word >>> 16)) & 0xFFFF;
+        }
+        return sum == stored;
+    }
+
+    /**
+     * The cells pointing to the first and second save blocks and the boxes, then the two blocks themselves; null
+     * when not found. The second block is where a party member's original trainer name and number are, as the
+     * player's; the first is the cell beside its cell whose block has a copy of a party near its start.
+     */
+    private static long[] saveBlocks(byte[] ewram, byte[] iwram, List<int[]> runs) {
+        for (int[] run : runs) {
+            int member = run[0];
+            long trainer = Gen3Data.u32(ewram, member + 4);
+            int nameLength = 0;
+            while (nameLength < 7 && (ewram[member + 0x14 + nameLength] & 0xFF) != 0xFF) ++nameLength;
+            if (nameLength == 0) continue;
+            for (int at = 0; at + 0x10 <= ewram.length; at += 4) {
+                if (Gen3Data.u32(ewram, at + 0x0A) != trainer || (ewram[at + 8] & 0xFF) > 1) continue;
+                boolean same = (ewram[at + nameLength] & 0xFF) == 0xFF;
+                for (int i = 0; i < nameLength && same; ++i) same = ewram[at + i] == ewram[member + 0x14 + i];
+                if (!same) continue;
+                long block2 = EWRAM + at;
+                for (int cell = 0; cell + 4 <= iwram.length; cell += 4) {
+                    if (Gen3Data.u32(iwram, cell) != block2) continue;
+                    long one = 0, oneCell = 0, boxes = 0;
+                    for (int near : new int[] {-4, 4, -8, 8}) {
+                        int other = cell + near;
+                        if (other < 0 || other + 4 > iwram.length) continue;
+                        long target = Gen3Data.u32(iwram, other);
+                        if (target >>> 24 != 2 || target == block2) continue;
+                        boolean copy = false;
+                        for (int[] each : runs) {
+                            long start = EWRAM + each[0];
+                            copy |= start >= target && start < target + COPY_WITHIN;
+                        }
+                        if (copy && one == 0) {
+                            one = target;
+                            oneCell = IWRAM + other;
+                        } else if (boxes == 0) boxes = IWRAM + other;
+                    }
+                    if (one != 0) return new long[] {oneCell, IWRAM + cell, boxes, one, block2};
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The map's header: four pointers into the cartridge, then music and layout numbers, and a section the game names. */
+    private static long mapHeader(byte[] ewram, Gen3Data d) {
+        long found = 0;
+        for (int at = 0; at + 0x1C <= ewram.length; at += 4) {
+            boolean pointers = true;
+            for (int p = 0; p < 4 && pointers; ++p) {
+                long value = Gen3Data.u32(ewram, at + 4 * p);
+                pointers = value >= Gen3Data.ROM && value < Gen3Data.ROM + 0x02000000L;
+            }
+            if (!pointers) continue;
+            int music = Gen3Data.u16(ewram, at + 0x10), layout = Gen3Data.u16(ewram, at + 0x12);
+            int section = (ewram[at + 0x14] & 0xFF) - d.firstSection, weather = ewram[at + 0x16] & 0xFF, type = ewram[at + 0x17] & 0xFF;
+            if (music == 0 || music > 0x1000 || layout == 0 || layout > 0x1000 || section < 0 || section >= d.places.length
+                    || weather > 0x20 || type > 9) continue;
+            // Only one place in memory may look like it, or it is not known which is the game's own.
+            if (found != 0) return 0;
+            found = EWRAM + at;
+        }
+        return found;
     }
 
     @Override Trainer trainer(Memory memory) {
         Gen3Data d = data();
         if (d == null || d.flags < 0) return null;
         String location = null;
-        long mapHeader = d.ram[Gen3Data.MAP_HEADER];
+        searchLive(memory);
+        long mapHeader = address(Gen3Data.MAP_HEADER);
         byte[] header = mapHeader == 0 ? null : memory.read(mapHeader + 0x14, 1);
         if (header != null && d.places != null) location = name(d.places, (header[0] & 0xFF) - d.firstSection, null);
         long[] blocks = blocks(memory);
@@ -143,8 +325,9 @@ final class Gen3Reader extends GameInfo {
         int bits = Gen3Data.u16(badges, 0) >> (d.badgeFlag % 8) & 0xFF;
         String name = Gen3Data.text(second, 0, 7);
         int hours = Gen3Data.u16(second, 0x0E), minutes = second[0x10] & 0xFF;
-        // A pointer read in the middle of a reload shows nonsense: keep only what looks real.
-        boolean sane = cash <= 999999 && minutes < 60 && hours <= 999;
+        // A pointer read in the middle of a reload shows nonsense: keep only what looks real. Some games (Unbound)
+        // let money reach 999,999,999.
+        boolean sane = cash <= 999_999_999 && minutes < 60 && hours <= 999;
         Trainer found = sane ? new Trainer(name.isEmpty() ? null : name, location, cash, Integer.bitCount(bits), 8, time(hours, minutes))
                 : new Trainer(null, location, -1, -1, 8, null);
         if (d.badges != null) found = found.withBadges(d.badges);
@@ -155,7 +338,7 @@ final class Gen3Reader extends GameInfo {
     private long[] blocks(Memory memory) {
         Gen3Data d = data();
         if (d == null) return null;
-        long first = d.ram[Gen3Data.SAVE_BLOCK_1], second = d.ram[Gen3Data.SAVE_BLOCK_2];
+        long first = address(Gen3Data.SAVE_BLOCK_1), second = address(Gen3Data.SAVE_BLOCK_2);
         if (first == 0 || second == 0) return null;
         if (!d.pointers) return new long[] {first, second};
         byte[] a = memory.read(first, 4), b = memory.read(second, 4);
@@ -180,7 +363,8 @@ final class Gen3Reader extends GameInfo {
         }
         List<Pocket> out = new ArrayList<>();
         for (int p = 0; p < d.pocketNames.length; ++p) {
-            byte[] raw = memory.read(blocks[0] + d.pocketOffsets[p], 4 * d.pocketSizes[p]);
+            int place = d.pocketOffsets[p];
+            byte[] raw = memory.read(Gen3Data.absolute(place) ? place : blocks[0] + place, 4 * d.pocketSizes[p]);
             if (raw == null) return null;
             List<Item> items = new ArrayList<>();
             for (int s = 0; s < d.pocketSizes[p]; ++s) {
@@ -202,8 +386,24 @@ final class Gen3Reader extends GameInfo {
         long[] blocks = blocks(memory);
         if (blocks == null) return null;
         int bytes = (d.dexCount + 7) / 8;
-        byte[] owned = memory.read(blocks[1] + d.dex + 0x10, bytes), seenFlags = memory.read(blocks[1] + d.dex + 0x44, bytes);
-        if (owned == null || seenFlags == null) return null;
+        byte[] owned, seenFlags;
+        if (d.dexFlags >= 0) {
+            byte[] both = memory.read(blocks[0] + d.dexFlags, 2 * MOVED_DEX_MOST);
+            if (both == null) return null;
+            int length = movedDexLength(both, d.dexFlagBytes, d.dexCount);
+            owned = java.util.Arrays.copyOfRange(both, 0, length);
+            seenFlags = java.util.Arrays.copyOfRange(both, length, 2 * length);
+            // The caught ones are those of the two that lie within the other.
+            if (!within(owned, seenFlags) && within(seenFlags, owned)) {
+                byte[] swap = owned;
+                owned = seenFlags;
+                seenFlags = swap;
+            }
+        } else {
+            owned = memory.read(blocks[1] + d.dex + 0x10, bytes);
+            seenFlags = memory.read(blocks[1] + d.dex + 0x44, bytes);
+        }
+        if (owned == null || seenFlags == null || owned.length < bytes || seenFlags.length < bytes) return null;
         java.util.BitSet seen = new java.util.BitSet(), caught = new java.util.BitSet();
         for (int n = 1; n <= d.dexCount; ++n) {
             int bit = n - 1;
@@ -214,12 +414,51 @@ final class Gen3Reader extends GameInfo {
                 d.regional == null ? null : d.regional.clone());
     }
 
+    private static final int MOVED_DEX_MOST = 256;
+    /** The moved dex's array length, once a dex with something in it has shown it. */
+    private int movedDexLength;
+
+    /**
+     * How long each of the moved dex's two arrays is. The game sizes them for a dex that may be larger than its
+     * species (Unbound's hold 999 numbers for 905), so the length is found from the flags: the one, from the
+     * least the species need, at which one array lies within the other and nothing is set past the last number,
+     * with the most set; it is kept once a dex with something in it has shown it.
+     */
+    private int movedDexLength(byte[] both, int least, int count) {
+        if (movedDexLength > 0) return movedDexLength;
+        int best = least, bestSet = -1;
+        for (int length = least; length <= MOVED_DEX_MOST; ++length) {
+            byte[] a = java.util.Arrays.copyOfRange(both, 0, length), b = java.util.Arrays.copyOfRange(both, length, 2 * length);
+            if (!within(a, b) && !within(b, a) || past(a, count) || past(b, count)) continue;
+            int set = 0;
+            for (int i = 0; i < 2 * length; ++i) set += Integer.bitCount(both[i] & 0xFF);
+            if (set > bestSet) {
+                best = length;
+                bestSet = set;
+            }
+        }
+        if (bestSet > 0) movedDexLength = best;
+        return best;
+    }
+
+    /** Whether a flag past number [count] is set. */
+    private static boolean past(byte[] flags, int count) {
+        for (int bit = count; bit < flags.length * 8; ++bit) if ((flags[bit >> 3] >> (bit & 7) & 1) != 0) return true;
+        return false;
+    }
+
+    /** Whether every flag set in [inner] is set in [outer]. */
+    private static boolean within(byte[] inner, byte[] outer) {
+        for (int i = 0; i < inner.length; ++i) if ((inner[i] & ~outer[i]) != 0) return false;
+        return true;
+    }
+
     private static final int BOXES = 14, BOX_SLOTS = 30, BOX_MON = 80, BOX_NAMES = 0x8344, BOX_NAME = 9;
 
     /** pret's struct PokemonStorage: the current box, then 14 boxes of 30 BoxPokemon at +4, then their names. */
     @Override List<Box> boxes(Memory memory) {
         Gen3Data d = data();
-        long at = d == null ? 0 : d.ram[Gen3Data.STORAGE];
+        long at = d == null ? 0 : address(Gen3Data.STORAGE);
         if (at == 0) return null;
         if (d.pointers) {
             byte[] read = memory.read(at, 4);
@@ -389,7 +628,7 @@ final class Gen3Reader extends GameInfo {
      */
     private WorldMap map(Memory memory, long block1, boolean female) {
         Gen3Data d = data();
-        byte[] header = memory.read(d.ram[Gen3Data.MAP_HEADER], 0x18);
+        byte[] header = memory.read(address(Gen3Data.MAP_HEADER), 0x18);
         byte[] position = memory.read(block1, 4);
         if (header == null || position == null) return null;
         byte[] layout = memory.read(Gen3Data.u32(header, 0), 8);
@@ -403,7 +642,9 @@ final class Gen3Reader extends GameInfo {
 
     /**
      * A party member (100 bytes) or, when [boxed], a boxed one (the first 80): boxed members keep no live
-     * stats, so their level comes from their experience, their HP is shown as unknown (0 of 0).
+     * stats, so their level comes from their experience, their HP is shown as unknown (0 of 0). Some games built
+     * on FireRed's engine (Unbound among them) keep the four parts plain, in their first order, with no checksum;
+     * a record with none is read that way, and must then hold a species the game has.
      */
     private Member decode(byte[] raw, int off, boolean boxed) {
         Gen3Data d = data();
@@ -418,12 +659,18 @@ final class Gen3Reader extends GameInfo {
             for (int b = 0; b < 4; ++b) block[i * 4 + b] = (byte) (word >>> (8 * b));
             sum = (sum + (int) (word & 0xFFFF) + (int) (word >>> 16)) & 0xFFFF;
         }
-        if (stored == 0 || sum != stored) return null;
-        String order = ORDER[(int) (personality % 24)];
+        boolean plain = stored == 0;
+        if (plain) {
+            if (personality == 0 && otId == 0) return null;
+            System.arraycopy(raw, off + 0x20, block, 0, block.length);
+        } else if (sum != stored) {
+            return null;
+        }
+        String order = plain ? ORDER[0] : ORDER[(int) (personality % 24)];
         int growth = order.indexOf('G') * 12, attacks = order.indexOf('A') * 12, misc = order.indexOf('M') * 12;
 
         int kind = Gen3Data.u16(block, growth);
-        if (kind == 0 || boxed && kind >= Math.max(d.speciesCount, d.eggSpecies + 1)) return null;
+        if (kind == 0 || (boxed || plain) && kind >= Math.max(d.speciesCount, d.eggSpecies + 1)) return null;
         int level = boxed ? level(kind, Gen3Data.u32(block, growth + 4)) : raw[off + 84] & 0xFF;
         int hp = boxed ? 0 : Gen3Data.u16(raw, off + 86), maxHp = boxed ? 0 : Gen3Data.u16(raw, off + 88);
         if (!boxed && (level < 1 || level > 100 || maxHp == 0 || hp > maxHp)) return null;

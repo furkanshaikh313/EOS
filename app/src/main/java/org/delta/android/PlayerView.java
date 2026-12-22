@@ -1371,7 +1371,10 @@ final class PlayerView extends View {
             boolean screen = control == null && (console == Console.DS || console == Console.N3DS) && (touchArea.contains(x, y)
                     || !upperOnly() && picture.contains(x, y) && y >= picture.centerY());
             fingers.put(id, new Finger(control, x, y, screen));
-            if (control != null && haptics) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            // The EOS button opens the companion, so it is felt firmly, as the companion's own buttons are.
+            if (control != null && haptics) {
+                performHapticFeedback(control.id == TEAM ? HapticFeedbackConstants.LONG_PRESS : HapticFeedbackConstants.CLOCK_TICK);
+            }
             if (control != null && control.id == FAST && fastHeld != null) {
                 removeCallbacks(fastHold);
                 postDelayed(fastHold, ViewConfiguration.getLongPressTimeout());
