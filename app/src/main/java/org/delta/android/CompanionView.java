@@ -14,6 +14,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
@@ -97,8 +99,25 @@ final class CompanionView extends LinearLayout {
      * [close] is null when docked under the game, and closes the full-screen companion otherwise. [store]
      * is the game's own settings, where a challenge run is kept.
      */
+    /** Whether a press on the companion's buttons is felt: the "haptics" setting, as for the game's buttons. */
+    private final boolean haptics;
+
+    /** Whether a view that takes taps lies under [x], [y] within [view] (in its own coordinates). */
+    private static boolean pressable(View view, float x, float y) {
+        if (view.getVisibility() != VISIBLE || x < 0 || y < 0 || x >= view.getWidth() || y >= view.getHeight()) return false;
+        if (view.isClickable() && view.isEnabled()) return true;
+        if (!(view instanceof ViewGroup group)) return false;
+        for (int i = group.getChildCount() - 1; i >= 0; --i) {
+            View child = group.getChildAt(i);
+            if (pressable(child, x + view.getScrollX() - child.getLeft() - child.getTranslationX(),
+                    y + view.getScrollY() - child.getTop() - child.getTranslationY())) return true;
+        }
+        return false;
+    }
+
     CompanionView(Context context, GameInfo info, android.content.SharedPreferences store, Runnable close) {
         super(context);
+        haptics = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("haptics", true);
         this.info = info;
         this.close = close;
         run = new NuzlockeRun(store);
@@ -219,8 +238,12 @@ final class CompanionView extends LinearLayout {
         render(true);
     }
 
-    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+    /** Also a firm tap under the finger as it lands on any of the companion's buttons, tabs or cards. */
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
+        if (haptics && action == MotionEvent.ACTION_DOWN && pressable(this, event.getX(), event.getY())) {
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        }
         touching = action != android.view.MotionEvent.ACTION_UP && action != android.view.MotionEvent.ACTION_CANCEL;
         touched = android.os.SystemClock.uptimeMillis();
         return super.dispatchTouchEvent(event);

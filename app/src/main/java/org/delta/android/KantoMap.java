@@ -215,6 +215,108 @@ final class KantoMap {
         return new GameInfo.Icon(16, 16, List.of(argb));
     }
 
+    /**
+     * The map's pieces when the code that names them was not found (a game rebuilt from the decompilation, whose
+     * compiler laid the code out anew), found as that code still finds them: through its pools of pointers. The
+     * code that draws the map holds, side by side, pointers to the four screens (each a 30 by 20 tilemap,
+     * compressed) and to the tiles (compressed, before the screens); the palette of 80 colours is the last one it
+     * points to before the tiles, with the two players' palettes 0x60 and 0x40 before it, and their heads are the
+     * last two 16 by 16 images before the tiles. The sections' corners and sizes are two tables the code points to
+     * side by side, after the screens; a game that counts them from the first section of all (not Kanto's) starts
+     * them with that section's empty corner. Returns the palette, tiles, four screens, corners, sizes, the heads
+     * and their palettes (-1 for those not found), or null.
+     */
+    static int[] findByData(byte[] rom, int firstSection) {
+        int screenBytes = TILES_WIDE * TILES_HIGH * 2, end = rom.length & ~3;
+        for (int word = 0; word + 4 <= end; word += 4) {
+            if (!compressed(rom, target(rom, word), screenBytes, screenBytes)) continue;
+            // Gather what the pointers around this one point to.
+            java.util.TreeSet<Integer> screens = new java.util.TreeSet<>();
+            int tiles = -1, tilesWord = -1;
+            for (int near = Math.max(0, word - 0x40); near <= word + 0x40 && near + 4 <= end; near += 4) {
+                int at = target(rom, near);
+                if (compressed(rom, at, screenBytes, screenBytes)) screens.add(at);
+                else if (compressed(rom, at, 0x1000, 0x8000) && (tiles < 0 || at > tiles)) {
+                    tiles = at;
+                    tilesWord = near;
+                }
+            }
+            if (screens.size() < SCREENS || tiles < 0 || tiles > screens.first() || screens.first() - tiles > 0x4000) continue;
+            int[] out = new int[12];
+            java.util.Arrays.fill(out, -1);
+            out[1] = tiles;
+            java.util.Iterator<Integer> each = screens.iterator();
+            for (int s = 0; s < SCREENS; ++s) out[2 + s] = each.next();
+            for (int near = Math.max(0, tilesWord - 0x80); near <= tilesWord + 0x80 && near + 4 <= end; near += 4) {
+                int at = target(rom, near);
+                if (at > out[0] && at + 160 <= tiles && tiles - at <= 0x800 && rom[at] != 0x10 && colours(rom, at, 80)) out[0] = at;
+            }
+            if (out[0] < 0) continue;
+            if (!tables(rom, out, out[5], firstSection)) continue;
+            int[] heads = new int[2];
+            int found = 0;
+            for (int at = (tiles - 4) & ~3; at > out[0] && found < 2; at -= 4) {
+                if (compressed(rom, at, 0x80, 0x80)) heads[1 - found++] = at;
+            }
+            if (found == 2 && colours(rom, out[0] - 0x60, 16) && colours(rom, out[0] - 0x40, 16)) {
+                out[8] = heads[0];
+                out[9] = out[0] - 0x60;
+                out[10] = heads[1];
+                out[11] = out[0] - 0x40;
+            }
+            return out;
+        }
+        return null;
+    }
+
+    /**
+     * The corners and sizes: pointers side by side to two tables of 4 bytes a section, one just after the other,
+     * every corner on the map and every size within it.
+     */
+    private static boolean tables(byte[] rom, int[] out, int after, int firstSection) {
+        int end = rom.length & ~3;
+        for (int word = 0; word + 8 <= end; word += 4) {
+            int corners = target(rom, word), sizes = target(rom, word + 4);
+            if (corners < after || corners > after + 0x4000 || sizes <= corners) {
+                int swap = corners;
+                corners = sizes;
+                sizes = swap;
+            }
+            if (corners < after || corners > after + 0x4000 || sizes <= corners) continue;
+            int count = (sizes - corners) / 4;
+            if ((sizes - corners) % 4 != 0 || count < 100 || count > 300 || sizes + 4 * count > rom.length) continue;
+            boolean fit = true;
+            for (int e = 0; e < count && fit; ++e) {
+                fit = u16(rom, corners + 4 * e) < TILES_WIDE && u16(rom, corners + 4 * e + 2) < TILES_HIGH
+                        && u16(rom, sizes + 4 * e) <= TILES_WIDE && u16(rom, sizes + 4 * e + 2) <= TILES_HIGH;
+            }
+            if (!fit) continue;
+            if (u16(rom, corners) == 0 && u16(rom, corners + 2) == 0 && count > firstSection) {
+                corners += 4 * firstSection;
+                sizes += 4 * firstSection;
+            }
+            if (sizes + 4 * SECTIONS > rom.length || !inside(rom, corners, TILES_WIDE, TILES_HIGH, false)
+                    || !inside(rom, sizes, TILES_WIDE, TILES_HIGH, true)) continue;
+            out[6] = corners;
+            out[7] = sizes;
+            return true;
+        }
+        return false;
+    }
+
+    /** Whether the first section's two numbers fit the map, and whether its corner is set. */
+    private static boolean inside(byte[] rom, int at, int wide, int high, boolean size) {
+        int x = u16(rom, at), y = u16(rom, at + 2);
+        return x < wide && y < high && (size ? x > 0 && y > 0 : x + y > 0);
+    }
+
+    /** Where a pointer at [word] points in the cartridge, or -1. */
+    private static int target(byte[] rom, int word) {
+        long value = (rom[word] & 0xFFL) | (rom[word + 1] & 0xFFL) << 8 | (rom[word + 2] & 0xFFL) << 16 | (rom[word + 3] & 0xFFL) << 24;
+        value -= 0x08000000L;
+        return value >= 0 && value < rom.length ? (int) value : -1;
+    }
+
     private static boolean colours(byte[] rom, int at, int count) {
         if (at < 0 || at + 2 * count > rom.length) return false;
         for (int i = 0; i < count; ++i) if ((u16(rom, at + 2 * i) & 0x8000) != 0) return false;
