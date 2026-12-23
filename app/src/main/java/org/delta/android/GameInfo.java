@@ -96,6 +96,14 @@ abstract class GameInfo {
      */
     record Dex(int total, java.util.BitSet seen, java.util.BitSet caught, String[] names, int[] regional) {}
 
+    /**
+     * Where a species is found in the wild, from the cartridge's own encounter tables: the [place], how
+     * ([method]: grass, water, rock smash or a rod), the levels, and the [chance] in percent of meeting it there
+     * that way. [someTimes] when only at some times of day (a game with tables for the night, say).
+     */
+    record Wild(String place, String method, String species, int national, int low, int high, int chance,
+                boolean someTimes) {}
+
     /** A PC box: its name and the members in it, in slot order, without the empty slots' places. */
     record Box(String name, List<Member> members) {}
 
@@ -146,6 +154,9 @@ abstract class GameInfo {
 
     /** The bosses ahead, or null when not known for this game. */
     Guide guide(Memory memory) { return null; }
+
+    /** Every wild encounter in this game, or an empty list when not known (or not read yet). Cheap to call. */
+    List<Wild> wild() { return List.of(); }
 
     /** The battle in progress, or null when not in one or not known for this game. */
     Battle battle(Memory memory) { return null; }

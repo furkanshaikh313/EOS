@@ -39,11 +39,11 @@
 - A header with where you are, your money and play time, and tabs:
   - Home: the team, the region map and the trainer card at a glance
   - Party: each member's icon from your own cartridge, name, level, gender, status and an HP bar that turns yellow then red; tap one for its types and moves, with the PP left out of each move's most (PP Ups counted)
-  - Dex: seen and caught counts and a list by national or regional number, filtered to caught, seen or missing
-  - Map: the game's own region map with your icon on your area (every supported game; FireRed, Platinum, HeartGold and Black are tested, and those of Black 2 and the 3DS games have only been drawn on a PC), and your name, badges in the game's own art, money and play time
+  - Dex: seen and caught counts and a list by national or regional number, filtered to caught, seen or missing; tap one for where it is found in the wild, how, at what levels and how often (GBA games and the fan-made games built on them)
+  - Map: the game's own region map with your icon on your area (every supported game; FireRed, Platinum, HeartGold and Black are tested, and those of Black 2 and the 3DS games have only been drawn on a PC), and your name, badges in the game's own art, money and play time; on GBA, the wild ones where you are
   - Bag: each pocket and its items with counts
   - Boxes (under More): every PC box, with icons; tap one for its details
-  - Guide (under More): the gym leaders and the league with their teams, ticked as you beat them
+  - Guide (under More): the gym leaders and the league with their teams, ticked as you beat them, and the wild ones where you are (GBA)
   - Nuzlocke (under More): a challenge run that notes the first wild encounter in each area, whether you caught it, and who fainted; tap an entry to correct it
   - Battle: appears during a battle, with the foe's level, types, status, HP and moves
 

@@ -30,7 +30,7 @@ import java.util.Map;
  */
 final class Gen3Data {
     /** Changes whenever what is read changes, so packs built before are built again. */
-    static final String FORMAT = "gen3 v6";
+    static final String FORMAT = "gen3 v7";
     static final long ROM = 0x08000000L;
 
     enum Engine { RUBY_SAPPHIRE, EMERALD, FIRERED_LEAFGREEN }
@@ -74,6 +74,12 @@ final class Gen3Data {
     byte[] stats, basePp;
     /** The national number of each species (index 0 unused), and the regional dex as national numbers. */
     int[] national, regional;
+    /**
+     * The wild encounters, {@link #WILD_FIELDS} numbers each: the region map section, the method
+     * ({@link #WILD_METHODS}), the species, the lowest and highest level, the chance in percent among that
+     * method's encounters there, and 1 for one met only at some times of day (else 0).
+     */
+    int[] wild;
     long[] experience;
     byte[] iconPixels, iconPalettes, iconPaletteIndex;
     List<GameInfo.Icon> badges;
@@ -126,6 +132,7 @@ final class Gen3Data {
         data.basePp = pack.bytes("move-pp.bin");
         data.national = pack.ints("national-dex.i32");
         data.regional = pack.ints("regional-dex.i32");
+        data.wild = pack.ints("wild.i32");
         data.experience = pack.longs("experience.i64");
         data.iconPixels = pack.bytes("icons.bin");
         data.iconPalettes = pack.bytes("icon-palettes.bin");
@@ -160,6 +167,7 @@ final class Gen3Data {
         pack.put("base-stats.bin", stats);
         pack.put("move-pp.bin", basePp);
         pack.putInts("national-dex.i32", national);
+        if (wild != null) pack.putInts("wild.i32", wild);
         pack.putInts("regional-dex.i32", regional);
         pack.putLongs("experience.i64", experience);
         pack.put("icons.bin", iconPixels);
@@ -201,6 +209,7 @@ final class Gen3Data {
         data.readPlaces(rom);
         data.readTables(rom);
         data.readMovedDex();
+        data.readWild(rom);
         return data;
     }
 
@@ -695,6 +704,192 @@ final class Gen3Data {
             if ((rom[i + 2] & 0xFF) == (((shift << 6) | (r << 3) | r) & 0xFF) && (rom[i + 3] & 0xFF) == shift >> 2) count++;
         }
         return count;
+    }
+
+    // --- wild encounters ---
+
+    static final int WILD_FIELDS = 7;
+    static final String[] WILD_METHODS = {"Grass", "Water", "Rock Smash", "Old Rod", "Good Rod", "Super Rod"};
+    private static final int WILD_ENTRY = 20;
+    /** Slots per kind of encounter: walking, surfing, smashing rocks and fishing (all three rods). */
+    private static final int[] WILD_SLOTS = {12, 5, 5, 10};
+    /** Each slot's chance in percent, and for fishing which rod it belongs to (pret's wild_encounter.c). */
+    private static final int[][] SLOT_CHANCES = {
+            {20, 20, 10, 10, 10, 10, 5, 5, 4, 4, 1, 1}, {60, 30, 5, 4, 1}, {60, 30, 5, 4, 1},
+            {70, 30, 60, 20, 20, 40, 40, 15, 4, 1}};
+    private static final int[] ROD_OF_SLOT = {3, 3, 4, 4, 4, 5, 5, 5, 5, 5};
+    /** The end of the map lookup (pret's Overworld_GetMapHeaderByGroupAndId), before its pointer to gMapGroups. */
+    private static final byte[] MAP_GROUPS_CODE = {(byte) 0x80, 0x18, 0x00, 0x68, (byte) 0x89, 0x0B, 0x09, 0x18, 0x08, 0x68, 0x70, 0x47};
+
+    /**
+     * The wild encounters (pret's gWildMonHeaders): entries of a map's group and number, then four pointers, any
+     * of them null, to walking, surfing, rock smashing and fishing lists (a rate, then slots of the lowest and
+     * highest level and the species), ending with group and number 0xFF. The longest such table is the game's;
+     * another whose maps are all in it holds the same places at some times of day (Unbound's night). Each map
+     * is named by its header's region map section, through the table of map groups: found through the code that
+     * reads it, else as the table through which every map in the encounters leads to a map header.
+     */
+    private void readWild(byte[] rom) {
+        if (places == null) return;
+        List<int[]> tables = new ArrayList<>();
+        for (int at = 0; at + WILD_ENTRY <= rom.length; ) {
+            int count = 0;
+            while (at + WILD_ENTRY * (count + 1) + 2 <= rom.length && wildEntry(rom, at + WILD_ENTRY * count)) ++count;
+            int end = at + WILD_ENTRY * count;
+            if (count >= 3 && end + 2 <= rom.length && (rom[end] & 0xFF) == 0xFF && (rom[end + 1] & 0xFF) == 0xFF) {
+                tables.add(new int[] {at, count});
+                at = end;
+            } else {
+                at += 4;
+            }
+        }
+        if (tables.isEmpty()) return;
+        int[] main = tables.get(0);
+        for (int[] table : tables) if (table[1] > main[1]) main = table;
+        java.util.Set<Integer> mainMaps = new java.util.HashSet<>();
+        for (int e = 0; e < main[1]; ++e) mainMaps.add(u16(rom, main[0] + WILD_ENTRY * e));
+        List<int[]> used = new ArrayList<>();
+        used.add(new int[] {main[0], main[1], 0});
+        for (int[] table : tables) {
+            if (table == main) continue;
+            boolean inside = true;
+            for (int e = 0; e < table[1] && inside; ++e) inside = mainMaps.contains(u16(rom, table[0] + WILD_ENTRY * e));
+            if (inside) used.add(new int[] {table[0], table[1], 1});
+        }
+        long[] found = mapGroups(rom, main);
+        if (found == null) {
+            notes.add("wild encounters found, but not their maps");
+            return;
+        }
+        int groups = (int) found[0];
+        long scramble = found[1];
+        Map<String, int[]> merged = new java.util.LinkedHashMap<>();
+        for (int[] table : used) {
+            for (int e = 0; e < table[1]; ++e) {
+                int entry = table[0] + WILD_ENTRY * e;
+                int header = mapHeader(rom, groups, scramble, rom[entry] & 0xFF, rom[entry + 1] & 0xFF);
+                if (header < 0) continue;
+                int section = rom[header + 0x14] & 0xFF;
+                for (int kind = 0; kind < 4; ++kind) {
+                    int info = offset(rom, entry + 4 + 4 * kind);
+                    if (info < 0 || rom[info] == 0) continue;
+                    int slots = offset(rom, info + 4);
+                    for (int s = 0; s < WILD_SLOTS[kind]; ++s) {
+                        int slot = slots + 4 * s, species = u16(rom, slot + 2);
+                        int method = kind == 3 ? ROD_OF_SLOT[s] : kind;
+                        String key = section + "," + method + "," + species + "," + table[2];
+                        int[] record = merged.get(key);
+                        if (record == null) {
+                            record = new int[] {section, method, species, rom[slot] & 0xFF, rom[slot + 1] & 0xFF, 0, table[2]};
+                            merged.put(key, record);
+                        }
+                        record[3] = Math.min(record[3], rom[slot] & 0xFF);
+                        record[4] = Math.max(record[4], rom[slot + 1] & 0xFF);
+                        // A place made of several maps (a cave's floors) keeps the best chance, not their sum.
+                        record[5] = Math.max(record[5], slotChance(rom, slots, WILD_SLOTS[kind], kind, s, species));
+                    }
+                }
+            }
+        }
+        wild = new int[merged.size() * WILD_FIELDS];
+        int i = 0;
+        for (int[] record : merged.values()) {
+            System.arraycopy(record, 0, wild, i, WILD_FIELDS);
+            i += WILD_FIELDS;
+        }
+        notes.add(merged.size() + " wild encounters in " + main[1] + " maps" + (used.size() > 1 ? ", and at some times of day" : ""));
+    }
+
+    /** One species' chance in a list: the sum of its slots' chances, within the same rod when fishing. */
+    private static int slotChance(byte[] rom, int slots, int count, int kind, int slot, int species) {
+        int sum = 0;
+        for (int s = 0; s < count; ++s) {
+            if (u16(rom, slots + 4 * s + 2) != species || kind == 3 && ROD_OF_SLOT[s] != ROD_OF_SLOT[slot]) continue;
+            sum += SLOT_CHANCES[kind][s];
+        }
+        return sum;
+    }
+
+    /** Whether a wild encounter entry is at [entry]: some lists, each a rate of 0 or slots that look real. */
+    private boolean wildEntry(byte[] rom, int entry) {
+        if ((rom[entry] & 0xFF) == 0xFF && (rom[entry + 1] & 0xFF) == 0xFF) return false;
+        boolean any = false;
+        for (int kind = 0; kind < 4; ++kind) {
+            long value = u32(rom, entry + 4 + 4 * kind);
+            if (value == 0) continue;
+            int info = offset(rom, entry + 4 + 4 * kind);
+            if (info < 0 || info + 8 > rom.length) return false;
+            if (rom[info] == 0) {
+                any = true;
+                continue;
+            }
+            int slots = offset(rom, info + 4);
+            if (slots < 0 || slots + 4 * WILD_SLOTS[kind] > rom.length) return false;
+            for (int s = 0; s < WILD_SLOTS[kind]; ++s) {
+                int low = rom[slots + 4 * s] & 0xFF, high = rom[slots + 4 * s + 1] & 0xFF, species = u16(rom, slots + 4 * s + 2);
+                if (low < 1 || low > high || high > 100 || species == 0 || species >= speciesCount) return false;
+            }
+            any = true;
+        }
+        return any;
+    }
+
+    /**
+     * gMapGroups and the key its group pointers are scrambled with (0 for none), or null. Found through the code
+     * that reads it, else the first table through which the maps lead to headers. A table found through that code may miss a map or two. Some hacks move the code and
+     * scramble the group pointers: the new code keeps the table's address with the key in the word after it.
+     */
+    private long[] mapGroups(byte[] rom, int[] table) {
+        for (int at = 0; at + MAP_GROUPS_CODE.length + 4 <= rom.length; at += 2) {
+            if (rom[at] != MAP_GROUPS_CODE[0] || !matches(rom, at, MAP_GROUPS_CODE)) continue;
+            int literal = at + MAP_GROUPS_CODE.length;
+            if (literal % 4 != 0) continue;
+            int groups = offset(rom, literal);
+            if (groups < 0) continue;
+            if (leads(rom, groups, 0, table, 20)) return new long[] {groups, 0};
+            long address = u32(rom, literal);
+            for (int use = 0; use + 8 <= rom.length; use += 4) {
+                if (use == literal || u32(rom, use) != address) continue;
+                long key = u32(rom, use + 4);
+                if (key != 0 && leads(rom, groups, key, table, 20)) return new long[] {groups, key};
+            }
+        }
+        // A table that starts a word early can lead too (its groups shifted by one): take the one the code names.
+        int first = -1;
+        for (int at = 0, tried = 0; at + 4 <= rom.length && tried < 16; at += 4) {
+            if (mapHeader(rom, at, 0, rom[table[0]] & 0xFF, rom[table[0] + 1] & 0xFF) < 0 || !leads(rom, at, 0, table, 0)) continue;
+            if (first < 0) first = at;
+            ++tried;
+            if (named(rom, at)) return new long[] {at, 0};
+        }
+        return first < 0 ? null : new long[] {first, 0};
+    }
+
+    /** Whether a word-aligned pointer to [at] is somewhere in the cartridge, as code keeps the tables it reads. */
+    private static boolean named(byte[] rom, int at) {
+        long address = ROM + at;
+        for (int use = 0; use + 4 <= rom.length; use += 4) if (u32(rom, use) == address) return true;
+        return false;
+    }
+
+    /** Whether a table's maps lead to headers through [groups]: all of them, or all but one in [slack] when slack > 0. */
+    private static boolean leads(byte[] rom, int groups, long key, int[] table, int slack) {
+        int missing = 0;
+        for (int e = 0; e < table[1]; ++e) {
+            int entry = table[0] + WILD_ENTRY * e;
+            if (mapHeader(rom, groups, key, rom[entry] & 0xFF, rom[entry + 1] & 0xFF) < 0) ++missing;
+        }
+        return slack > 0 ? missing * slack <= table[1] : missing == 0;
+    }
+
+    /** The header of map [number] in [group], or -1: its layout and events are pointers into the cartridge. */
+    private static int mapHeader(byte[] rom, int groups, long key, int group, int number) {
+        if (groups < 0 || groups + 4 * group + 4 > rom.length) return -1;
+        long target = (u32(rom, groups + 4 * group) ^ key) - ROM;
+        int list = target >= 0 && target < rom.length ? (int) target : -1;
+        int header = list < 0 ? -1 : offset(rom, list + 4 * number);
+        if (header < 0 || header + 0x18 > rom.length || offset(rom, header) < 0 || offset(rom, header + 4) < 0) return -1;
+        return header;
     }
 
     // --- places and the region map ---

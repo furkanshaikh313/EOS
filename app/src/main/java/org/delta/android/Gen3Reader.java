@@ -31,6 +31,7 @@ final class Gen3Reader extends GameInfo {
     private boolean loaded;
     private int[] nationalToSpecies;
     private String[] dexNames;
+    private List<Wild> wild;
     private final java.util.Map<Integer, Icon> iconCache = new java.util.HashMap<>();
 
     private Gen3Reader(File rom, File packFile) {
@@ -380,6 +381,23 @@ final class Gen3Reader extends GameInfo {
     }
 
     /** The second save block's dex flags (pret's struct Pokedex): owned at +0x10, seen at +0x44. */
+    @Override synchronized List<Wild> wild() {
+        Gen3Data d = data();
+        if (d == null || d.wild == null) return List.of();
+        if (wild != null) return wild;
+        List<Wild> out = new java.util.ArrayList<>();
+        for (int i = 0; i + Gen3Data.WILD_FIELDS <= d.wild.length; i += Gen3Data.WILD_FIELDS) {
+            String place = d.places == null ? null : name(d.places, d.wild[i] - d.firstSection, null);
+            int kind = d.wild[i + 2];
+            if (place == null) continue;
+            int national = d.national != null && kind < d.national.length ? d.national[kind] : 0;
+            out.add(new Wild(place, Gen3Data.WILD_METHODS[d.wild[i + 1]], name(d.species, kind, "No. " + kind),
+                    national, d.wild[i + 3], d.wild[i + 4], d.wild[i + 5], d.wild[i + 6] == 1));
+        }
+        wild = java.util.Collections.unmodifiableList(out);
+        return wild;
+    }
+
     @Override Dex dex(Memory memory) {
         Gen3Data d = data();
         if (d == null || d.dex < 0 || d.dexCount <= 0) return null;

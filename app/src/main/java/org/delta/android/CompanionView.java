@@ -87,6 +87,8 @@ final class CompanionView extends LinearLayout {
     private Tab detailFrom;
     private int box, pocket;
     private String dexFilter = "All";
+    /** The species whose wild places the dex shows (0 for the list), and where the list was, for Back. */
+    private int wildOf, wildBackFirst, wildBackTop;
     private boolean regional;
     private ScrollView scroll;
     private ListView dexList;
@@ -253,6 +255,7 @@ final class CompanionView extends LinearLayout {
         boolean same = tab == next && detail == null;
         tab = next;
         detail = null;
+        if (!same) wildOf = 0;
         waiting = !parts().isEmpty();
         tabBar();
         render(same);
@@ -328,7 +331,10 @@ final class CompanionView extends LinearLayout {
             case GUIDE -> scrolling(guide());
             case NUZLOCKE -> scrolling(nuzlocke());
             case BATTLE -> scrolling(battle());
-            case DEX -> page.addView(dex());
+            case DEX -> {
+                if (wildOf > 0) scrolling(wildPage(wildOf));
+                else page.addView(dex());
+            }
         }
         if (scroll != null && scrollY > 0) scroll.post(() -> { if (scroll != null) scroll.scrollTo(0, scrollY); });
         if (dexList != null && dexFirst > 0) dexList.setSelectionFromTop(dexFirst, dexTop);
@@ -591,6 +597,8 @@ final class CompanionView extends LinearLayout {
         card.addView(title);
         if (trainer.map() != null) card.addView(new RegionMap(getContext(), trainer.map()), spaced(dp(8)));
         column.addView(card);
+        View wild = wildHere(trainer.location());
+        if (wild != null) column.addView(wild, spaced(dp(10)));
         column.addView(trainerCard(trainer), spaced(dp(10)));
         return column;
     }
@@ -722,8 +730,138 @@ final class CompanionView extends LinearLayout {
         dexList.setVerticalScrollBarEnabled(false);
         dexList.setBackground(Ui.rounded(getContext(), CARD, 12));
         dexList.setAdapter(new DexRows(dex, rows));
+        dexList.setOnItemClickListener((list, row, position, id) -> {
+            wildBackFirst = dexList.getFirstVisiblePosition();
+            View top = dexList.getChildAt(0);
+            wildBackTop = top == null ? 0 : top.getTop();
+            wildOf = (int) id;
+            render(false);
+        });
         split.addView(dexList, filling(dp(10), 2));
         return split;
+    }
+
+    // --- where the wild ones are ---
+
+    /** Where one species is found in the wild, place by place, with a way back to the dex. */
+    private View wildPage(int national) {
+        LinearLayout column = column();
+        TextView back = tabButton("◀  Dex", CARD, INK);
+        back.setOnClickListener(v -> {
+            wildOf = 0;
+            render(false);
+            if (dexList != null) dexList.setSelectionFromTop(wildBackFirst, wildBackTop);
+        });
+        column.addView(back, sized(-1, dp(40), 0));
+        GameInfo.Dex dex = team.dex();
+        LinearLayout head = card(CARD);
+        LinearLayout top = new LinearLayout(getContext());
+        top.setOrientation(HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        DexIcon icon = new DexIcon(getContext());
+        icon.show(national);
+        top.addView(icon, new LayoutParams(dp(48), dp(48)));
+        String name = plain(GameInfo.name(dex == null ? null : dex.names(), national, "#" + national));
+        top.addView(text(name, 20, INK, true), weighted(dp(10), 1));
+        head.addView(top);
+        column.addView(head, spaced(dp(10)));
+        java.util.Map<String, List<GameInfo.Wild>> places = new java.util.LinkedHashMap<>();
+        for (GameInfo.Wild each : info.wild()) {
+            if (each.national() == national) places.computeIfAbsent(plain(each.place()), k -> new ArrayList<>()).add(each);
+        }
+        if (places.isEmpty()) {
+            column.addView(message(info.wild().isEmpty()
+                    ? "EOS can't read where the wild ones are in this game yet."
+                    : "Not found in the wild in this game: it may come from a gift, a trade, an evolution or an event."),
+                    spaced(dp(10)));
+            return column;
+        }
+        LinearLayout list = card(CARD);
+        list.addView(text("Found in the wild", 13, MUTED, true));
+        boolean first = true;
+        for (java.util.Map.Entry<String, List<GameInfo.Wild>> place : places.entrySet()) {
+            if (!first) list.addView(rule(), spaced(dp(8)));
+            first = false;
+            list.addView(text(place.getKey(), 16, GOLD, true), spaced(dp(8)));
+            for (GameInfo.Wild each : merged(place.getValue())) {
+                list.addView(wildLine(each.method() + (each.someTimes() ? " (some times of day)" : ""), each), spaced(dp(4)));
+            }
+        }
+        column.addView(list, spaced(dp(10)));
+        return column;
+    }
+
+    /** The wild ones at [place], for the map and the guide; null when none are known there. */
+    private View wildHere(String place) {
+        if (place == null) return null;
+        List<GameInfo.Wild> here = new ArrayList<>();
+        for (GameInfo.Wild each : info.wild()) if (each.place().equalsIgnoreCase(place)) here.add(each);
+        if (here.isEmpty()) return null;
+        LinearLayout card = card(CARD);
+        card.addView(text("Wild Pokémon here", 13, MUTED, true));
+        String method = null;
+        for (GameInfo.Wild each : merged(here)) {
+            String heading = each.method() + (each.someTimes() ? " · some times of day" : "");
+            if (!heading.equals(method)) {
+                method = heading;
+                card.addView(text(heading, 13, GOLD, true), spaced(dp(8)));
+            }
+            LinearLayout line = new LinearLayout(getContext());
+            line.setOrientation(HORIZONTAL);
+            line.setGravity(Gravity.CENTER_VERTICAL);
+            DexIcon icon = new DexIcon(getContext());
+            if (each.national() > 0) icon.show(each.national());
+            line.addView(icon, new LayoutParams(dp(30), dp(30)));
+            TextView name = text(plain(each.species()), 15, INK, false);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            line.addView(name, weighted(dp(8), 1));
+            line.addView(text(levels(each) + "   " + each.chance() + "%", 13, MUTED, false));
+            if (each.national() > 0 && team.dex() != null) {
+                line.setBackground(Ui.clickable(getContext(), CARD, 8));
+                line.setOnClickListener(v -> {
+                    open(Tab.DEX);
+                    wildBackFirst = 0;
+                    wildBackTop = 0;
+                    wildOf = each.national();
+                    render(false);
+                });
+            }
+            card.addView(line, spaced(dp(2)));
+        }
+        return card;
+    }
+
+    private View wildLine(String how, GameInfo.Wild each) {
+        LinearLayout line = new LinearLayout(getContext());
+        line.setOrientation(HORIZONTAL);
+        line.addView(text(how, 14, INK, false), weighted(0, 1));
+        line.addView(text(levels(each) + "   " + each.chance() + "%", 14, MUTED, false));
+        return line;
+    }
+
+    private static String levels(GameInfo.Wild each) {
+        return each.low() == each.high() ? "Lv " + each.low() : "Lv " + each.low() + "–" + each.high();
+    }
+
+    /**
+     * The same species met the same way in more than one map of a place (a cave's floors, or two sections
+     * with one name) as one line: the widest levels and the best chance. In the game's order, by method.
+     */
+    private static List<GameInfo.Wild> merged(List<GameInfo.Wild> all) {
+        java.util.Map<String, GameInfo.Wild> out = new java.util.LinkedHashMap<>();
+        for (GameInfo.Wild each : all) {
+            String key = each.method() + "|" + each.someTimes() + "|" + each.species();
+            GameInfo.Wild was = out.get(key);
+            out.put(key, was == null ? each : new GameInfo.Wild(was.place(), was.method(), was.species(), was.national(),
+                    Math.min(was.low(), each.low()), Math.max(was.high(), each.high()),
+                    Math.max(was.chance(), each.chance()), was.someTimes()));
+        }
+        List<GameInfo.Wild> sorted = new ArrayList<>(out.values());
+        java.util.List<String> methods = java.util.Arrays.asList(Gen3Data.WILD_METHODS);
+        sorted.sort(java.util.Comparator.comparingInt((GameInfo.Wild w) -> methods.indexOf(w.method()) * 2 + (w.someTimes() ? 1 : 0))
+                .thenComparing((a, b) -> b.chance() - a.chance()));
+        return sorted;
     }
 
     private final class DexRows extends BaseAdapter {
@@ -938,7 +1076,7 @@ final class CompanionView extends LinearLayout {
     private View more() {
         LinearLayout column = column();
         column.addView(moreCard("Boxes", "Every PC box, with each member's details", Tab.BOXES));
-        column.addView(moreCard("Guide", "The gym leaders and the league ahead, with their teams", Tab.GUIDE), spaced(dp(10)));
+        column.addView(moreCard("Guide", "The gym leaders and the league ahead, and the wild ones where you are", Tab.GUIDE), spaced(dp(10)));
         column.addView(moreCard("Nuzlocke", run.on() ? "Run on: " + run.encounters().size() + " areas, "
                 + run.fallen().size() + " lost" : "Track a challenge run: one catch per area, fainted is gone", Tab.NUZLOCKE), spaced(dp(8)));
         return column;
@@ -960,8 +1098,16 @@ final class CompanionView extends LinearLayout {
     private View guide() {
         GameInfo.Guide guide = team.guide();
         LinearLayout column = column();
+        GameInfo.Trainer trainer = team.trainer();
+        View wild = wildHere(trainer == null ? null : trainer.location());
         if (guide == null || guide.bosses().isEmpty()) {
-            column.addView(message(waiting ? "Reading the guide…" : "EOS can't read the bosses in this game yet."));
+            if (wild != null) {
+                TextView where = text(plain(trainer.location()), 17, INK, true);
+                column.addView(where);
+                column.addView(wild, spaced(dp(8)));
+            }
+            column.addView(message(waiting ? "Reading the guide…" : "EOS can't read the bosses in this game yet."),
+                    spaced(wild == null ? 0 : dp(10)));
             return column;
         }
         int shown = bossOpen >= 0 && bossOpen < guide.bosses().size() ? bossOpen : guide.next();
@@ -997,6 +1143,7 @@ final class CompanionView extends LinearLayout {
             list.addView(line);
         }
         column.addView(list, spaced(dp(10)));
+        if (wild != null) column.addView(wild, spaced(dp(10)));
         return column;
     }
 
